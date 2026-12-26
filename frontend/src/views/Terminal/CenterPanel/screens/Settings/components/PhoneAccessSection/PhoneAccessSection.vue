@@ -222,6 +222,24 @@
             </span>
           </p>
 
+          <p v-if="selectedIsTailscaleFunnel" class="pa-note pa-note-warn pa-note-block">
+            <i class="fas fa-globe"></i>
+            <span>
+              Tailscale Funnel is active on this address, making it reachable from the public
+              internet rather than tailnet-only. For private access, run
+              <code>tailscale funnel off</code> and use <code>tailscale serve --bg 3333</code>.
+            </span>
+          </p>
+
+          <p v-else-if="selectedIsTailscale" class="pa-note pa-note-block">
+            <i class="fas fa-sliders-h"></i>
+            <span>
+              Tailscale's default policy allows all tailnet devices to reach all ports. In
+              Tailscale Access Controls, restrict this machine to your personal devices and ports
+              <code>443</code>/<code>3333</code>.
+            </span>
+          </p>
+
           <div class="pa-step">
             <span class="pa-num">2</span>
             <span>Scan the QR, or <strong>copy the link</strong> if you can&rsquo;t scan.</span>
@@ -310,6 +328,15 @@ import { ref, onMounted, onBeforeUnmount, computed, watch } from 'vue';
 import { toSvg } from '@/utils/qrcode.js';
 import pairingService from '@/services/pairingService.js';
 import { useAsyncResource } from '@/composables/useAsyncResource.js';
+import {
+  toOrigins,
+  isLanOrigin,
+  isTailscaleFunnelEntry,
+  isTailscaleOrigin,
+  originHint,
+  isSecureOrigin,
+  originIsSecure,
+} from './phoneAccessOrigins.js';
 
 // Everything this panel asserts about the network comes from ONE measured
 // resource, which is null until the server has actually answered. Defaults
@@ -413,62 +440,22 @@ const secondsLeft = computed(() => Math.max(0, Math.ceil((expiresAt.value - now.
 // shape is part of this component's contract with older backends.
 const urls = computed(() => origins.value.map((o) => o.origin));
 
-/**
- * Normalise both shapes into one. A backend that predates candidate origins
- * sends only `urls: string[]`; treating that as an empty candidate list would
- * blank a panel that used to work.
- */
-function toOrigins(payload) {
-  if (Array.isArray(payload?.origins) && payload.origins.length) return payload.origins;
-  return (payload?.urls || []).map((origin) => ({ origin, source: 'interface', label: '', external: true }));
-}
+const selectedIsLan = computed(() => isLanOrigin(selectedOrigin.value));
 
-const hostOf = (origin) => {
-  try {
-    return new URL(origin).hostname.replace(/^\[|\]$/g, '');
-  } catch {
-    return '';
-  }
-};
+const selectedOriginEntry = computed(
+  () => origins.value.find((o) => o.origin === selectedOrigin.value) || null
+);
 
-// Only a private IPv4 carries the "same Wi-Fi" requirement. A tailnet address,
-// a public hostname or a proxied URL is reachable from anywhere with a route.
-const selectedIsLan = computed(() => {
-  const h = hostOf(selectedOrigin.value);
-  return /^192\.168\./.test(h) || /^10\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h);
-});
+const selectedIsTailscaleFunnel = computed(() => isTailscaleFunnelEntry(selectedOriginEntry.value));
 
-const selectedHint = computed(() => {
-  const h = hostOf(selectedOrigin.value);
-  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h)) return 'Your phone needs to be on the same VPN or tailnet.';
-  if (selectedOrigin.value.startsWith('https://')) return 'Reachable from anywhere this address resolves.';
-  return 'Your phone needs a network route to this address.';
-});
+const selectedIsTailscale = computed(() =>
+  isTailscaleOrigin(selectedOrigin.value, selectedOriginEntry.value)
+);
 
-/**
- * Would a browser grant a microphone and camera at this address?
- *
- * https anywhere, or http on a loopback host. The backend answers this per
- * origin (`secure`); this is the fallback for a backend that predates the
- * field, and it applies the identical rule rather than assuming either way —
- * guessing "secure" hides a real limitation, guessing "insecure" invents one.
- */
-function isSecureOrigin(origin) {
-  try {
-    const u = new URL(origin);
-    if (u.protocol === 'https:') return true;
-    const h = u.hostname.replace(/^\[|\]$/g, '');
-    return u.protocol === 'http:' && (h === 'localhost' || h === '::1' || h.startsWith('127.'));
-  } catch {
-    return false;
-  }
-}
-
-const originIsSecure = (o) =>
-  typeof o?.secure === 'boolean' ? o.secure : isSecureOrigin(o?.origin || '');
+const selectedHint = computed(() => originHint(selectedOrigin.value, selectedOriginEntry.value));
 
 const selectedSecure = computed(() => {
-  const match = origins.value.find((o) => o.origin === selectedOrigin.value);
+  const match = selectedOriginEntry.value;
   return match ? originIsSecure(match) : isSecureOrigin(selectedOrigin.value);
 });
 

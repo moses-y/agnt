@@ -420,6 +420,10 @@ describe('API documentation contract', () => {
     // The one setting a self-hoster cannot guess from anything observable.
     expect(guide).toMatch(/`PUBLIC_ORIGIN=/);
 
+    // Tailscale guidance covers loopback-only HTTPS serve and ACL scoping.
+    expect(guide).toMatch(/tailscale serve --bg 3333/);
+    expect(guide).toMatch(/Scoping Tailscale Access Controls/i);
+
     // Discoverability: an unlinked guide is a guide nobody reads.
     expect(fs.readFileSync(path.join(REPO, 'docs/QUICKSTART_INDEX.md'), 'utf8')).toContain(
       'REMOTE_ACCESS_TOPOLOGIES.md'

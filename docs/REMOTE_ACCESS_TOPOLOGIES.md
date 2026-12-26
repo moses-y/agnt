@@ -88,20 +88,66 @@ exactly your laptop's capabilities and nothing more.
 Best option for "full AGNT on my phone, anywhere, without exposing anything to
 the internet". No port forwarding, no certificates, no open inbound ports.
 
+**Recommended (HTTPS via `tailscale serve`, loopback-only):**
+
+1. Install Tailscale on the server and on your phone; sign both into the same
+   tailnet
+2. Keep AGNT bound to `127.0.0.1` and run `tailscale serve --bg 3333` on the
+   server
+3. AGNT detects the tailnet HTTPS origin (`https://<machine>.<tailnet>.ts.net`)
+   automatically in Phone Access, giving your phone microphone and camera access
+   over HTTPS while keeping traffic tailnet-only. Do not use `tailscale funnel`
+   for private access — Funnel exposes the address to the public internet.
+
+**Direct tailnet IP (plain HTTP):**
+
 1. Install Tailscale on the server and on your phone; sign both into the same
    tailnet
 2. On the server: enable Phone Access (or `BIND_HOST=0.0.0.0`) and restart
 3. Find the server's tailnet address — `tailscale ip -4`, e.g. `100.101.102.103`
 4. From any device on the tailnet, open `http://100.101.102.103:3333`
 
-Generate a pairing code and the QR encodes the **`100.x`** address. The panel
-also changes its wording: it asks for *"the same VPN or tailnet"* rather than
-*"the same Wi-Fi"*, because sending someone to check their Wi-Fi when the
-address is a tailnet address wastes time on a network that was never involved.
+Generate a pairing code and the QR encodes the tailnet address (HTTPS `*.ts.net`
+when `tailscale serve` is active, or **`100.x`** otherwise). The panel also
+changes its wording: it asks for *"the same VPN or tailnet"* rather than *"the
+same Wi-Fi"*, because sending someone to check their Wi-Fi when the address is a
+tailnet address wastes time on a network that was never involved.
 
 `BIND_HOST=0.0.0.0` binds the tailnet interface **and** the LAN interface. On an
-untrusted network, use your OS firewall to allow port 3333 only on the Tailscale
-interface.
+untrusted network, prefer `tailscale serve` with AGNT on loopback, or use your
+OS firewall to allow port 3333 only on the Tailscale interface.
+
+### Scoping Tailscale Access Controls
+
+A new tailnet starts with a default allow-all rule (`src: *`, `dst: *`,
+`ip: *`) that lets every device on the tailnet reach every port on every other
+device. Before adding other machines (especially remote or cloud servers) to
+the same tailnet:
+
+1. In Tailscale Admin → **Access controls**, remove the default allow-all grant
+   (Tailscale is default-deny once removed).
+2. Add explicit one-way grants allowing only your personal devices to reach the
+   AGNT host on `tcp:443` (or `tcp:3333` for plain HTTP) — include both IPv4 and
+   IPv6 tailnet addresses if you use MagicDNS.
+3. Tag any cloud or remote server (for example `tag:cloud`) and grant only
+   inbound access to it; omit any rule with that tag in `src` so it cannot
+   initiate connections back to home machines.
+4. On the **Machines** page, disable any subnet routes you do not need.
+
+```json
+{
+  "tagOwners": {
+    "tag:cloud": ["autogroup:admin"]
+  },
+  "grants": [
+    {
+      "src": ["<your-phone-tailnet-ip>"],
+      "dst": ["<your-agnt-host-tailnet-ip>"],
+      "ip":  ["tcp:443", "tcp:3333"]
+    }
+  ]
+}
+```
 
 ---
 

@@ -249,6 +249,18 @@ describe('candidateOrigins — tailscale serve', () => {
     const list = candidateOrigins(req({ host: 'localhost:3333' }), { port: 3333 });
     expect(list.filter((o) => o.external)[0].origin).toBe('http://192.168.1.50:3333');
   });
+
+  it('labels Tailscale Funnel separately from tailnet-only serve', () => {
+    TailscaleServe.getServeOrigin.mockReturnValue({ ...SERVE, funnel: true });
+    const list = candidateOrigins(req({ host: 'localhost:3333' }), { port: 3333 });
+    expect(list.filter((o) => o.external)[0]).toMatchObject({
+      origin: 'https://box.tail1234.ts.net',
+      source: 'tailscale-funnel',
+      label: 'This machine on Tailscale Funnel (public HTTPS)',
+      funnel: true,
+      secure: true,
+    });
+  });
 });
 
 describe('candidateOrigins — every candidate says whether voice can work there', () => {

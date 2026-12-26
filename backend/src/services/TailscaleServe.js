@@ -128,7 +128,7 @@ function run(args) {
  *
  * @param {object|string} payload parsed or raw JSON from the CLI
  * @param {number} port the port THIS server is listening on
- * @returns {{ origin: string, hostname: string }|null}
+ * @returns {{ origin: string, hostname: string, funnel: boolean }|null}
  */
 export function parseServeStatus(payload, port) {
   let data = payload;
@@ -185,7 +185,8 @@ export function parseServeStatus(payload, port) {
     if (!tls) continue;
 
     const origin = publicPort === 443 ? `https://${hostname}` : `https://${hostname}:${publicPort}`;
-    return { origin, hostname };
+    const funnel = data.AllowFunnel?.[hostPort] === true;
+    return { origin, hostname, funnel };
   }
 
   return null;

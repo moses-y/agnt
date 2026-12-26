@@ -586,4 +586,40 @@ describe('the panel before it has measured anything', () => {
     const w = await mountPanel({ lanEnabled: false, desiredLanEnabled: false, urls: [] });
     expect(w.text()).not.toMatch(/\bMac\b/);
   });
+
+  it('shows the tailnet requirement and ACL guidance for tailscale-serve origins', async () => {
+    const w = await mountPanel({
+      origins: [
+        {
+          origin: 'https://box.tail1234.ts.net',
+          source: 'tailscale-serve',
+          label: 'This machine on Tailscale (HTTPS)',
+          external: true,
+          secure: true,
+        },
+      ],
+      urls: ['https://box.tail1234.ts.net'],
+    });
+    expect(w.text()).toContain('Your phone needs to be on the same VPN or tailnet.');
+    expect(w.text()).toContain('Tailscale Access Controls');
+    expect(w.text()).not.toContain('Tailscale Funnel is active');
+  });
+
+  it('flags Tailscale Funnel origins as publicly reachable', async () => {
+    const w = await mountPanel({
+      origins: [
+        {
+          origin: 'https://box.tail1234.ts.net',
+          source: 'tailscale-funnel',
+          label: 'This machine on Tailscale Funnel (public HTTPS)',
+          external: true,
+          secure: true,
+          funnel: true,
+        },
+      ],
+      urls: ['https://box.tail1234.ts.net'],
+    });
+    expect(w.text()).toContain('Tailscale Funnel is active');
+    expect(w.text()).toContain('tailscale funnel off');
+  });
 });

@@ -258,7 +258,7 @@ export function candidateOrigins(req, opts = {}) {
   const serve = TailscaleServe.getServeOrigin(port);
   const serveHost = serve?.hostname?.toLowerCase() || null;
 
-  const push = (origin, source, label) => {
+  const push = (origin, source, label, extra = null) => {
     if (!origin || seen.has(origin)) return;
     let hostname = '';
     try {
@@ -274,6 +274,7 @@ export function candidateOrigins(req, opts = {}) {
       label,
       external: !isLoopbackHostname(hostname),
       secure: isSecureContextOrigin(origin),
+      ...(extra || {}),
     });
   };
 
@@ -304,7 +305,12 @@ export function candidateOrigins(req, opts = {}) {
   //    a secure context, so preferring it is what makes voice and the QR
   //    scanner work on a phone at all. See services/TailscaleServe.js.
   if (serve) {
-    push(serve.origin, 'tailscale-serve', 'This machine on Tailscale (HTTPS)');
+    push(
+      serve.origin,
+      serve.funnel ? 'tailscale-funnel' : 'tailscale-serve',
+      serve.funnel ? 'This machine on Tailscale Funnel (public HTTPS)' : 'This machine on Tailscale (HTTPS)',
+      serve.funnel ? { funnel: true } : null
+    );
   }
 
   // 4. The address this client actually typed. The single most reliable signal

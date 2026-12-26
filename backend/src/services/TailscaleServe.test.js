@@ -31,6 +31,7 @@ describe('finds the front door when it is genuinely ours', () => {
     expect(parseServeStatus(REAL, 3333)).toEqual({
       origin: 'https://desktop-38va1or.tail98e39c.ts.net',
       hostname: 'desktop-38va1or.tail98e39c.ts.net',
+      funnel: false,
     });
   });
 
@@ -64,6 +65,30 @@ describe('finds the front door when it is genuinely ours', () => {
       };
       expect(parseServeStatus(payload, 3333), target).not.toBeNull();
     }
+  });
+
+  it('reports funnel: true only when AllowFunnel is enabled for the matching host:port', () => {
+    const withFunnel = {
+      ...REAL,
+      AllowFunnel: { 'desktop-38va1or.tail98e39c.ts.net:443': true },
+    };
+    expect(parseServeStatus(withFunnel, 3333)).toEqual({
+      origin: 'https://desktop-38va1or.tail98e39c.ts.net',
+      hostname: 'desktop-38va1or.tail98e39c.ts.net',
+      funnel: true,
+    });
+
+    const disabledFunnel = {
+      ...REAL,
+      AllowFunnel: { 'desktop-38va1or.tail98e39c.ts.net:443': false },
+    };
+    expect(parseServeStatus(disabledFunnel, 3333)?.funnel).toBe(false);
+
+    const otherHostFunnel = {
+      ...REAL,
+      AllowFunnel: { 'other.tail98e39c.ts.net:443': true },
+    };
+    expect(parseServeStatus(otherHostFunnel, 3333)?.funnel).toBe(false);
   });
 });
 
