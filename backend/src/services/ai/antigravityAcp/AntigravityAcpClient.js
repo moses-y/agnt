@@ -34,7 +34,15 @@ import {
   toolCallLabel,
 } from './transcript.js';
 import { planToolList, routeRelayCall } from './toolBudget.js';
-import { couldBeUsageCapNotice, isUsageCapNotice, usageCapResetMs } from './usageCapNotice.js';
+import {
+  couldBeUsageCapNotice,
+  isUsageCapNotice,
+  isAgyNotice,
+  parseTransportErrorNotice,
+  transportNoticeError,
+  transportRecoveryPrompt,
+  usageCapResetMs,
+} from './usageCapNotice.js';
 import { usageCapError } from '../usageCap.js';
 import { planSync, skeletonOf } from '../cliRuntime/historySync.js';
 
@@ -43,6 +51,8 @@ const HELD_CALL_TIMEOUT_MS = 20 * 60_000;
 const CANCEL_SETTLE_MS = 5_000;
 const BATCH_WINDOW_MS = 40;
 const MAX_BUILTIN_RECOVERIES = 2;
+const MAX_ROUND_TRANSPORT_RECOVERIES = 1;
+const MAX_TURN_TRANSPORT_RECOVERIES = 3;
 const MAX_LIVE_TURNS = 8;
 /** Held text longer than this that is not the usage notice is released. */
 const MAX_HELD_TEXT = 400;
@@ -323,6 +333,9 @@ class ModelTurn {
     this.batchTimer = null;
     this.blockedBuiltin = null;
     this.recoveries = 0;
+    this.roundTransportRecoveries = 0;
+    this.turnTransportRecoveries = 0;
+    this.needsContentSeparator = false;
     this.cancelReason = null;
     this.finished = false;
     this.endedCleanly = false;
@@ -371,23 +384,53 @@ class ModelTurn {
   #emit(event) {
     this.lastActivity = Date.now();
     if (event.type !== 'content') this.#settleHeldText({ final: true });
-    if (event.type === 'content') this.replyText += event.text;
+    if (event.type === 'content') {
+      if (this.needsContentSeparator) {
+        this.needsContentSeparator = false;
+        if (this.replyText && !/\s$/.test(this.replyText) && !/^\s/.test(event.text)) {
+          event = { ...event, text: `\n\n${event.text}` };
+        }
+      }
+      this.replyText += event.text;
+    }
     if (this.sink) this.sink.push(event);
     else this.buffer.push(event);
   }
 
   #onMessageText(text) {
     if (this.heldText === null && !couldBeUsageCapNotice(text)) {
+      const trailingNoticeStart = text.lastIndexOf('\n⚠');
+      if (trailingNoticeStart >= 0) {
+        if (trailingNoticeStart > 0) this.#emit({ type: 'content', text: text.slice(0, trailingNoticeStart) });
+        this.heldText = text.slice(trailingNoticeStart);
+        this.#settleHeldText({ final: false });
+        return;
+      }
       this.#emit({ type: 'content', text });
+      return;
+    }
+    // If an earlier ⚠ line turned out to be ordinary prose and a new ⚠ line arrives,
+    // flush the prose first so it cannot mask a subsequent agy notice.
+    if (
+      this.heldText !== null
+      && !isAgyNotice(this.heldText)
+      && this.heldText.trim().length > 0
+      && (text.startsWith('\n⚠') || (this.heldText.endsWith('\n') && text.trimStart().startsWith('⚠')))
+    ) {
+      const prior = this.heldText;
+      this.heldText = null;
+      this.#emit({ type: 'content', text: prior });
+      this.heldText = text;
+      this.#settleHeldText({ final: false });
       return;
     }
     this.heldText = (this.heldText ?? '') + text;
     this.#settleHeldText({ final: false });
   }
 
-  /** Release held text once it cannot be the usage notice; the notice itself stays held. */
+  /** Release held text once it cannot be an agy notice; matched notices stay held until prompt end. */
   #settleHeldText({ final }) {
-    if (this.heldText === null || isUsageCapNotice(this.heldText)) return;
+    if (this.heldText === null || isAgyNotice(this.heldText)) return;
     const undecided = couldBeUsageCapNotice(this.heldText) && this.heldText.length <= MAX_HELD_TEXT;
     if (undecided && !final) return;
     const text = this.heldText;
@@ -399,6 +442,15 @@ class ModelTurn {
   #takeUsageCapNotice() {
     if (this.heldText === null || !isUsageCapNotice(this.heldText)) return null;
     const notice = this.heldText.trim();
+    this.heldText = null;
+    return notice;
+  }
+
+  /** @returns {ReturnType<typeof parseTransportErrorNotice>} parsed transport error banner from agy, if any. */
+  #takeTransportErrorNotice() {
+    if (this.heldText === null) return null;
+    const notice = parseTransportErrorNotice(this.heldText);
+    if (!notice) return null;
     this.heldText = null;
     return notice;
   }
@@ -475,6 +527,8 @@ class ModelTurn {
     this.status = 'running';
     this.conversation = conversation;
     this.replyText = '';
+    this.roundTransportRecoveries = 0;
+    this.needsContentSeparator = false;
     this.session.setTools(mcpTools);
     for (const event of this.buffer.splice(0)) sink.push(event);
     const ids = [...this.pendingCalls.keys()];
@@ -510,6 +564,27 @@ class ModelTurn {
     const notice = this.#takeUsageCapNotice();
     if (notice && !this.cancelReason) {
       this.#emit({ type: 'error', error: usageCapError(notice, usageCapResetMs(notice)) });
+      this.#finish();
+      return;
+    }
+    const transportNotice = this.#takeTransportErrorNotice();
+    if (transportNotice && !this.cancelReason) {
+      if (
+        transportNotice.retryable
+        && this.roundTransportRecoveries < MAX_ROUND_TRANSPORT_RECOVERIES
+        && this.turnTransportRecoveries < MAX_TURN_TRANSPORT_RECOVERIES
+      ) {
+        this.roundTransportRecoveries++;
+        this.turnTransportRecoveries++;
+        if (this.replyText && !this.replyText.endsWith('\n')) this.needsContentSeparator = true;
+        console.warn(
+          `[Antigravity] ${transportNotice.grpcStatus} (${transportNotice.httpStatus}) mid-turn; retrying (${this.turnTransportRecoveries}/${MAX_TURN_TRANSPORT_RECOVERIES})`,
+        );
+        this.#emit({ type: 'status', text: 'Antigravity hit a transient error — retrying…' });
+        this.#prompt([{ type: 'text', text: transportRecoveryPrompt(transportNotice) }]);
+        return;
+      }
+      this.#emit({ type: 'error', error: transportNoticeError(transportNotice) });
       this.#finish();
       return;
     }

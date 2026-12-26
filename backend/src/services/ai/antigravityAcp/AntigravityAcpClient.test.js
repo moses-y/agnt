@@ -437,6 +437,106 @@ describe('AntigravityAcpClient', () => {
     }, 20000);
   });
 
+  describe('transport error notice recovery', () => {
+    async function streamUntilError(messages, tools) {
+      const stream = await client.chat.completions.create({ model: 'gemini-4-neon', stream: true, messages, tools });
+      const chunks = [];
+      try {
+        for await (const chunk of stream) chunks.push(chunk);
+      } catch (error) {
+        return { chunks, error, text: chunks.map((chunk) => chunk.choices?.[0]?.delta?.content || '').join('') };
+      }
+      return { chunks, error: null, text: chunks.map((chunk) => chunk.choices?.[0]?.delta?.content || '').join('') };
+    }
+
+    it('recovers in-turn from a mid-stream INVALID_ARGUMENT (400) without ever streaming the banner', async () => {
+      for (const [directive, expectedText] of [
+        ['TRANSIENT_400', 'Starting implementation.\n\nRecovered and completed.'],
+        ['TRANSIENT_400_INLINE', 'Starting inline.\n\nRecovered inline.'],
+      ]) {
+        const result = await drain(await client.chat.completions.create({
+          model: 'gemini-4-neon',
+          stream: true,
+          messages: [{ role: 'user', content: directive }],
+        }));
+        const statuses = result.chunks.map((chunk) => chunk.agntStatus).filter(Boolean);
+        expect(result.finishReason).toBe('stop');
+        expect(result.text).toBe(expectedText);
+        expect(statuses).toContain('Antigravity hit a transient error — retrying…');
+      }
+      expect(keptSessionCount()).toBe(1);
+    });
+
+    it('recovers mid-turn INVALID_ARGUMENT (400) into a working tool call loop on the same session', async () => {
+      const messages = [{ role: 'user', content: 'TRANSIENT_400_TOOL lookup' }];
+      const first = await drain(await client.chat.completions.create({
+        model: 'gemini-4-neon',
+        stream: true,
+        messages,
+        tools: [TOOL('lookup')],
+      }));
+      expect(first.finishReason).toBe('tool_calls');
+      expect(first.text).toBe('Preparing files.');
+      expect(first.toolCalls).toHaveLength(1);
+      expect(first.toolCalls[0].function.name).toBe('lookup');
+
+      const [toolCall] = first.toolCalls;
+      const second = await drain(await client.chat.completions.create({
+        model: 'gemini-4-neon',
+        stream: true,
+        messages: [
+          ...messages,
+          { role: 'assistant', content: first.text, tool_calls: [toolCall] },
+          { role: 'tool', tool_call_id: toolCall.id, content: 'OK' },
+        ],
+        tools: [TOOL('lookup')],
+      }));
+      expect(second.finishReason).toBe('stop');
+      expect(second.text).toBe('RECOVERED TOOL: OK');
+    });
+
+    it('fails cleanly, closes the session, and triggers ProviderFallback when retry still hits INVALID_ARGUMENT (400)', async () => {
+      const { OpenAiLikeAdapter } = await import('../../orchestrator/transports/chatCompletions.js');
+      const { runWithFallback } = await import('../../orchestrator/ProviderFallback.js');
+
+      const raw = await streamUntilError([{ role: 'user', content: 'PERSISTENT_400' }]);
+      expect(raw.text).toBe('Starting work.');
+      expect(raw.text).not.toContain('INVALID_ARGUMENT');
+      expect(raw.error).toMatchObject({
+        code: 'PROVIDER_TRANSPORT_ERROR',
+        status: 400,
+        grpcStatus: 'INVALID_ARGUMENT',
+        discardPartialContent: true,
+      });
+      expect(await waitFor(() => methods().includes('session/close'))).toBe(true);
+      expect(liveTurnCount()).toBe(0);
+
+      // Even after partial narration streamed, OpenAiLikeAdapter must report recoveredFromError so failover runs.
+      const adapter = new OpenAiLikeAdapter(client, 'gemini-4-neon', { provider: 'antigravity' });
+      const { result, tier, attempts } = await runWithFallback({
+        chain: [
+          { tier: 0, provider: 'antigravity', model: 'gemini-4-neon', primary: true },
+          { tier: 1, provider: 'openai', model: 'gpt-x' },
+        ],
+        runOne: (next) => (next.provider === 'antigravity'
+          ? adapter.callStream([{ role: 'user', content: 'PERSISTENT_400' }], [], () => {}, {})
+          : { responseMessage: { role: 'assistant', content: 'handled by fallback' }, toolCalls: [] }),
+      });
+      expect(tier.provider).toBe('openai');
+      expect(result.responseMessage.content).toBe('handled by fallback');
+      expect(attempts[0]).toMatchObject({ provider: 'antigravity', failed: true });
+    }, 20000);
+
+    it('does not retry permanent tool-schema INVALID_ARGUMENT (400) errors', async () => {
+      const promptsBefore = methods().filter((m) => m === 'session/prompt').length;
+      const { error, text } = await streamUntilError([{ role: 'user', content: 'SCHEMA_400' }]);
+      const promptsAfter = methods().filter((m) => m === 'session/prompt').length;
+      expect(promptsAfter - promptsBefore).toBe(1);
+      expect(text).toBe('');
+      expect(error).toMatchObject({ code: 'PROVIDER_TRANSPORT_ERROR', status: 400, grpcStatus: 'INVALID_ARGUMENT' });
+    });
+  });
+
   it("drives AGNT's own OpenAI-like adapter through a full tool loop", async () => {
     const { OpenAiLikeAdapter } = await import('../../orchestrator/transports/chatCompletions.js');
     const adapter = new OpenAiLikeAdapter(client, 'gemini-4-neon', { provider: 'antigravity', extraBody: { reasoning_effort: 'low' } });

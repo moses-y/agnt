@@ -93,12 +93,57 @@ async function callTool(session, name, args) {
 }
 
 const CAP_NOTICE = '⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 3h24m21s.';
+const INVALID_ARG_NOTICE = '⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.';
+const SCHEMA_400_NOTICE = '⚠ INVALID_ARGUMENT (code 400): * GenerateContentRequest.tools[0].function_declarations[0].parameters: invalid';
 
 async function runPrompt(session, text) {
   const [directive, ...rest] = text.trim().split(' ');
   // The usage notice exactly as agy streams it: plain message text.
   if (directive === 'CAPPED') {
     say(session.id, `\n${CAP_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (directive === 'TRANSIENT_400') {
+    session.pendingRecovery = { kind: 'text', text: 'Recovered and completed.' };
+    say(session.id, 'Starting implementation.');
+    say(session.id, `\n${INVALID_ARG_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (directive === 'TRANSIENT_400_INLINE') {
+    session.pendingRecovery = { kind: 'text', text: 'Recovered inline.' };
+    say(session.id, `Starting inline.\n${INVALID_ARG_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (directive === 'TRANSIENT_400_TOOL') {
+    session.pendingRecovery = { kind: 'tool', tool: rest[0] };
+    say(session.id, 'Preparing files.');
+    say(session.id, `\n${INVALID_ARG_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (directive === 'PERSISTENT_400') {
+    session.pendingRecovery = { kind: 'fail_again' };
+    say(session.id, 'Starting work.');
+    say(session.id, `\n${INVALID_ARG_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (directive === 'SCHEMA_400') {
+    say(session.id, `\n${SCHEMA_400_NOTICE}\n`);
+    return { stopReason: 'end_turn' };
+  }
+  if (/interrupted mid-stream by a transient backend/.test(text)) {
+    const recovery = session.pendingRecovery;
+    session.pendingRecovery = null;
+    if (recovery?.kind === 'fail_again') {
+      say(session.id, `\n${INVALID_ARG_NOTICE}\n`);
+      return { stopReason: 'end_turn' };
+    }
+    if (recovery?.kind === 'tool') {
+      const result = await callTool(session, recovery.tool, { retried: true });
+      if (session.cancelled) return { stopReason: 'cancelled' };
+      say(session.id, `RECOVERED TOOL: ${result?.content?.[0]?.text ?? 'none'}`);
+      return { stopReason: 'end_turn' };
+    }
+    say(session.id, recovery?.text || 'RECOVERED');
     return { stopReason: 'end_turn' };
   }
   if (directive === 'CAPPED_SPLIT') {
