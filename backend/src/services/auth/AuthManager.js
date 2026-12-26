@@ -28,6 +28,30 @@ class AuthManager {
     this.providers = new Map();
     this.tokenRefreshIntervals = new Map();
     this.remoteUrl = process.env.REMOTE_URL;
+    this._remoteMissCache = new Map();
+    this._remoteConnectedCache = new Map();
+    this._remoteInflight = new Map();
+    this.remoteMissTtlMs = 30_000;
+  }
+
+  /** Clear cached remote lookup state for a user/provider pair, a user, or all entries. */
+  clearRemoteMissCache(userId = null, providerId = null) {
+    if (!userId && !providerId) {
+      this._remoteMissCache.clear();
+      this._remoteConnectedCache.clear();
+      return;
+    }
+    if (userId) {
+      this._remoteConnectedCache.delete(userId);
+    }
+    if (userId && providerId) {
+      this._remoteMissCache.delete(`${userId}:${providerId}`);
+      return;
+    }
+    const prefix = `${userId}:`;
+    for (const key of this._remoteMissCache.keys()) {
+      if (key.startsWith(prefix)) this._remoteMissCache.delete(key);
+    }
   }
 
   // PUBLIC METHODS
@@ -105,53 +129,87 @@ class AuthManager {
 
   /** This account's credential from its own vault on api.agnt.gg, asked with its own session. */
   async _remoteAccessToken(userId, providerId, retried = false) {
-    if (this.remoteUrl) {
-      // This account's own session, never whichever account was active last.
-      const presented = getSessionToken(userId);
-      try {
-        const response = await axios.get(`${this.remoteUrl}/auth/valid-token`, {
-          params: { userId, providerId },
-          headers: presented ? { Authorization: `Bearer ${presented}` } : {},
-          timeout: 5000,
-        });
-        return response.data?.access_token || null;
-      } catch (error) {
-        if (error.response?.status === 401) {
-          // The credential this call used is not being honoured, and asking
-          // again with it would be answered the same way. Drop it and ask once
-          // more if this install has another credential to present — a hosted
-          // instance has its own key, which is exactly the case where nobody is
-          // signed in to notice.
-          if (presented && !retried) {
-            const replacement = rejectSessionToken(presented, userId);
-            if (replacement && replacement !== presented) return this._remoteAccessToken(userId, providerId, true);
-          }
-          // Reachable once the remote gate is enforcing AND no session token has
-          // been seen yet (backend restarted, UI never opened). Actionable
-          // rather than silent: returning null alone presents as "provider not
-          // connected" with no way to work out why.
-          console.warn(
-            `[AuthManager] ${providerId}: the remote key store requires an authenticated request and no session ` +
-              `token is available yet${getSessionToken(userId) ? '' : ' (none seen for this account since startup)'}. Open the AGNT ` +
-              `window once, or re-save your ${providerId} key in Settings > Connected Apps to store it locally.`
-          );
-          return null;
+    if (!this.remoteUrl) return null;
+
+    const normalizedProvider = String(providerId || '').toLowerCase();
+    const cacheKey = `${userId}:${normalizedProvider}`;
+    const useMissCache = !isHostedMember(userId);
+    if (!retried && useMissCache) {
+      const now = Date.now();
+      const connectedSnap = this._remoteConnectedCache.get(userId);
+      if (connectedSnap !== undefined) {
+        if (now < connectedSnap.expiresAt) {
+          if (!connectedSnap.ids.has(normalizedProvider)) return null;
+        } else {
+          this._remoteConnectedCache.delete(userId);
         }
-        if (error.response?.status === 404) {
-          // "This user has never connected this provider" — the ordinary answer
-          // for most providers on most installs, reached on every model refresh
-          // and every background poll. It is a fact about configuration, not a
-          // failure, so it must not be logged as one: doing so filled a single
-          // tenant's log with 119 identical warnings in six hours and buried
-          // the faults worth reading.
-          return null;
-        }
-        console.warn(`Remote key fallback failed for ${providerId}:`, error.message);
-        return null;
+      }
+      const expiresAt = this._remoteMissCache.get(cacheKey);
+      if (expiresAt !== undefined) {
+        if (now < expiresAt) return null;
+        this._remoteMissCache.delete(cacheKey);
       }
     }
 
-    return null;
+    if (!retried && this._remoteInflight.has(cacheKey)) {
+      return this._remoteInflight.get(cacheKey);
+    }
+
+    const request = this._fetchRemoteAccessToken(userId, normalizedProvider, retried, cacheKey, useMissCache);
+    if (!retried) {
+      this._remoteInflight.set(cacheKey, request);
+      try {
+        return await request;
+      } finally {
+        if (this._remoteInflight.get(cacheKey) === request) {
+          this._remoteInflight.delete(cacheKey);
+        }
+      }
+    }
+    return request;
+  }
+
+  async _fetchRemoteAccessToken(userId, providerId, retried, cacheKey, useMissCache) {
+    const presented = getSessionToken(userId);
+    try {
+      const response = await axios.get(`${this.remoteUrl}/auth/valid-token`, {
+        params: { userId, providerId },
+        headers: presented ? { Authorization: `Bearer ${presented}` } : {},
+        timeout: 5000,
+      });
+      this._remoteMissCache.delete(cacheKey);
+      return response.data?.access_token || null;
+    } catch (error) {
+      if (error.response?.status === 401) {
+        if (presented && !retried) {
+          const replacement = rejectSessionToken(presented, userId);
+          if (replacement && replacement !== presented) {
+            return this._fetchRemoteAccessToken(userId, providerId, true, cacheKey, useMissCache);
+          }
+        }
+        console.warn(
+          `[AuthManager] ${providerId}: the remote key store requires an authenticated request and no session ` +
+            `token is available yet${getSessionToken(userId) ? '' : ' (none seen for this account since startup)'}. Open the AGNT ` +
+            `window once, or re-save your ${providerId} key in Settings > Connected Apps to store it locally.`
+        );
+        return null;
+      }
+      if (error.response?.status === 404) {
+        if (useMissCache && this.remoteMissTtlMs > 0) {
+          if (this._remoteMissCache.size >= 1000) {
+            const now = Date.now();
+            for (const [k, exp] of this._remoteMissCache.entries()) {
+              if (exp <= now) this._remoteMissCache.delete(k);
+            }
+            if (this._remoteMissCache.size >= 1000) this._remoteMissCache.clear();
+          }
+          this._remoteMissCache.set(cacheKey, Date.now() + this.remoteMissTtlMs);
+        }
+        return null;
+      }
+      console.warn(`Remote key fallback failed for ${providerId}:`, error.message);
+      return null;
+    }
   }
   /**
    * A member of a hosted team instance (memberAi.js). Their own key comes from
@@ -206,9 +264,27 @@ class AuthManager {
         timeout: 5000,
       });
       if (!Array.isArray(response.data)) return [];
-      return response.data
+      const ids = response.data
         .map((entry) => (typeof entry === 'string' ? entry : entry?.providerId || entry?.provider_id))
         .filter(Boolean);
+      if (userId && !isHostedMember(userId) && this.remoteMissTtlMs > 0) {
+        if (this._remoteConnectedCache.size >= 1000) {
+          const now = Date.now();
+          for (const [k, snap] of this._remoteConnectedCache.entries()) {
+            if (snap.expiresAt <= now) this._remoteConnectedCache.delete(k);
+          }
+          if (this._remoteConnectedCache.size >= 1000) this._remoteConnectedCache.clear();
+        }
+        const normalizedIds = new Set(ids.map((pid) => String(pid).toLowerCase()));
+        this._remoteConnectedCache.set(userId, {
+          ids: normalizedIds,
+          expiresAt: Date.now() + this.remoteMissTtlMs,
+        });
+        for (const pid of normalizedIds) {
+          this._remoteMissCache.delete(`${userId}:${pid}`);
+        }
+      }
+      return ids;
     } catch (error) {
       // Same reasoning as _remoteAccessToken: a credential that is refused is
       // dropped, and the list is asked for once more with the replacement.
@@ -333,6 +409,7 @@ class AuthManager {
       console.error('Error disconnecting provider (rolled back):', err);
       throw err;
     }
+    this.clearRemoteMissCache(userId, String(providerId || '').toLowerCase());
   }
 
   /**
@@ -786,6 +863,7 @@ class AuthManager {
             reject(err);
           } else {
             console.log(`API key for ${providerId}: Saved`);
+            this.clearRemoteMissCache(userId, String(providerId || '').toLowerCase());
             resolve();
           }
         }
@@ -847,6 +925,7 @@ class AuthManager {
             console.error('Error saving tokens:', err);
             reject(err);
           } else {
+            this.clearRemoteMissCache(userId, String(providerId || '').toLowerCase());
             resolve();
           }
         }

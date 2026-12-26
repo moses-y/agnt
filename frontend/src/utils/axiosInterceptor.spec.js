@@ -185,6 +185,21 @@ describe('mid-session session rejection', () => {
     expect(event.detail).toMatchObject({ reason: 'http_401', from: '/chat' });
     spy.mockRestore();
   });
+
+  it('signs out once when the backend reports not_tenant_member (403)', async () => {
+    const err = {
+      config: { url: `${API_CONFIG.BASE_URL}/goals` },
+      response: { status: 403, data: { error: 'Not a member of this workspace', reason: 'not_tenant_member' } },
+    };
+    await fire(err);
+
+    expect(store.dispatch).toHaveBeenCalledWith('userAuth/logout');
+    expect(store.commit).toHaveBeenCalledWith(
+      'userAuth/SET_AUTH_FAILURE',
+      expect.objectContaining({ reason: 'wrong_instance', status: 403 }),
+    );
+    expect(router.push).toHaveBeenCalledWith({ path: '/settings' });
+  });
 });
 
 // A 429 from api.agnt.gg used to raise an "Upgrade to Pro" banner. The quota

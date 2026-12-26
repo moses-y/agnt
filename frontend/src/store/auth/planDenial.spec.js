@@ -64,6 +64,7 @@ describe('what clears the session', () => {
     // Anti-vacuity: if these ever flip, the assertion above is meaningless.
     expect(isDefinitiveAuthRejection('http_401')).toBe(true);
     expect(isDefinitiveAuthRejection('http_403')).toBe(true);
+    expect(isDefinitiveAuthRejection('wrong_instance')).toBe(true);
     expect(isDefinitiveAuthRejection('unauthenticated_response')).toBe(true);
     expect(isDefinitiveAuthRejection('no_token')).toBe(true);
   });

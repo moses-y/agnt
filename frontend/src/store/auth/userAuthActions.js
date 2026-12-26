@@ -9,7 +9,7 @@ import { authSubject } from './licenseIdentity.js';
 import { userFromJwt } from './jwt.js';
 import { offerCodeForCheckout } from '@/services/offer.js';
 import { SESSION } from '@/utils/sessionState.js';
-import { sessionRejectedMessage, classifyAuthError, syncTokenWithBackend, planChangeBody } from './userAuthHelpers.js';
+import { sessionRejectedMessage, classifyAuthError, isDefinitiveAuthRejection, syncTokenWithBackend, planChangeBody } from './userAuthHelpers.js';
 
 let inFlightVerify = null;
 let inFlightVerifyIdentity = null;
@@ -108,7 +108,7 @@ export const userAuthActions = {
           // session. Anything else — 5xx, timeout, the backend still booting —
           // leaves it UNKNOWN: not trusted, so nothing renders, but not
           // destroyed either, so a blip does not cost the user their sign-in.
-          const rejected = failure.reason === 'http_401' || failure.reason === 'http_403';
+          const rejected = isDefinitiveAuthRejection(failure.reason);
           commit('SET_SESSION_STATE', rejected ? SESSION.INVALID : SESSION.UNKNOWN);
           if (!rejected) {
             console.warn(`[userAuth] session unverified (${failure.reason}) — not granting, not clearing`);
@@ -238,7 +238,7 @@ export const userAuthActions = {
         commit('SET_AUTH_FAILURE', failure);
         // Network/timeout/5xx: restore a local JWT user so a paired phone
         // survives full page loads. Definitive 401/403 get no fallback.
-        const definitive = failure.reason === 'http_401' || failure.reason === 'http_403';
+        const definitive = isDefinitiveAuthRejection(failure.reason);
         if (definitive) {
           // The issuer disowned the credential. It is dead for every server
           // that trusts it, including the local one, so end the session here

@@ -33,14 +33,20 @@ let router = null;
  * backend/src/routes/authStatus.contract.test.js, so the two cannot drift
  * apart silently.
  */
-function isOurSessionRejection(error) {
+function classifySessionRejection(error) {
   const res = error?.response;
-  if (!res || res.status !== 401) return false;
+  if (!res) return null;
   const url = error.config?.url || '';
   // Relative URLs are same-origin, which in this app IS the data backend.
   const sameBackend = url.startsWith(API_CONFIG.BASE_URL) || url.startsWith('/api/');
-  if (!sameBackend) return false;
-  return res.data?.reason === 'invalid';
+  if (!sameBackend) return null;
+  if (res.status === 401 && res.data?.reason === 'invalid') {
+    return { reason: 'http_401', status: 401 };
+  }
+  if (res.status === 403 && res.data?.reason === 'not_tenant_member') {
+    return { reason: 'wrong_instance', status: 403 };
+  }
+  return null;
 }
 
 /** Header our backend sets when it holds a renewed token for this session. */
@@ -89,13 +95,14 @@ export function initializeAxiosInterceptor(vuexStore, routerInstance = null) {
       // stream of 401s -- which is the same lie as before, just arrived at
       // later. First rejection wins: a burst of parallel requests all failing
       // at once must produce ONE logout, not twenty.
-      if (store && isOurSessionRejection(error)) {
+      const rejection = store ? classifySessionRejection(error) : null;
+      if (rejection) {
         const already = store.state.userAuth.sessionState === SESSION.INVALID;
         if (!already) {
           const detail = {
             from: router?.currentRoute?.value?.path || null,
-            reason: 'http_401',
-            status: 401,
+            reason: rejection.reason,
+            status: rejection.status,
             detail: error.response.data?.error || null,
             timestamp: Date.now(),
           };

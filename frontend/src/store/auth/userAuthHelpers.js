@@ -84,6 +84,7 @@ export function featureFromSubscription(subscription, planType, featureName) {
 const DEFINITIVE_AUTH_REJECTIONS = new Set([
   'http_401',
   'http_403',
+  'wrong_instance',
   'unauthenticated_response',
   'no_token',
   // DELIBERATELY ABSENT: 'plan_denied'. It is a 403, but it means "your plan
