@@ -98,30 +98,8 @@
  * would convert latent schema debt into live outages.
  */
 
-/**
- * Orchestrator-injected control parameters. These are added by the runtime,
- * are not part of any tool's declared schema, and must be stripped before a
- * schema is consulted.
- */
-export const ASYNC_CONTROL_PARAMS = Object.freeze([
-  '_executeAsync',
-  '_estimatedMinutes',
-  '_interval',
-  '_stopAfter',
-  '_duration',
-  '_delayFirst',
-]);
-
-/**
- * Remove orchestrator control params from an argument object.
- * Returns a new object; the input is never mutated.
- */
-export function stripControlParams(args) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
-  const out = { ...args };
-  for (const key of ASYNC_CONTROL_PARAMS) delete out[key];
-  return out;
-}
+import { ASYNC_CONTROL_PARAMS, stripControlParams } from '../../utils/shared/asyncControlParams.js';
+export { ASYNC_CONTROL_PARAMS, stripControlParams };
 
 /**
  * Find the schema entry for a tool name in an OpenAI-format schema array.

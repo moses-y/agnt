@@ -245,8 +245,8 @@ class SkillService {
   static buildSkillActivationInstructions() {
     return `SKILL ACTIVATION:
 <available-skills> gives a one-line gist for the skills you use most, then the rest by name. A playbook loads only when activated.
-- When a request plausibly matches a skill, call activate_skill with its name. Activation is cheap: if unsure, activate and check.
-- When no gist fits but the task is specialized, call activate_skill with "search" (a few keywords) before working without one.
+- When a request plausibly matches a skill, call activate_skill with skill_name (e.g. {"skill_name": "<name>"}). Activation is cheap: if unsure, activate and check.
+- When no gist fits but the task is specialized, call activate_skill with search (e.g. {"search": "<keywords>"}) before working without one.
 - Follow an activated skill's instructions; activate several when a task needs them. Read its bundled scripts and references with your file tools when it points to them.`;
   }
 

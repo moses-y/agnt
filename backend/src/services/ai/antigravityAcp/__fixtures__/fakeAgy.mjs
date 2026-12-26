@@ -138,7 +138,7 @@ async function runPrompt(session, text) {
       return { stopReason: 'end_turn' };
     }
     if (recovery?.kind === 'tool') {
-      const result = await callTool(session, recovery.tool, { retried: true });
+      const result = await callTool(session, recovery.tool, { q: 'retried' });
       if (session.cancelled) return { stopReason: 'cancelled' };
       say(session.id, `RECOVERED TOOL: ${result?.content?.[0]?.text ?? 'none'}`);
       return { stopReason: 'end_turn' };

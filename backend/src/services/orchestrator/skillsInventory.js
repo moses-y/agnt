@@ -111,7 +111,7 @@ export function findLoadedSkills(messages, estimate) {
       if (call.name !== 'activate_skill') continue;
       const input = call.input || {};
       if (typeof input.search === 'string' && input.search.trim()) continue;
-      const name = input.skill_name || input.skill_id;
+      const name = input.skill_name || input.name || input.skill_id;
       if (name) skillOfCall.set(call.id, String(name));
     }
   }

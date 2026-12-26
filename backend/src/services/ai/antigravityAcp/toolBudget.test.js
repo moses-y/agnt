@@ -63,4 +63,50 @@ describe('routeRelayCall', () => {
     expect(routeRelayCall(plan, USE_TOOL, { name: 'nope' }).answer.isError).toBe(true);
     expect(routeRelayCall(plan, DESCRIBE_TOOL, { name: 'nope' }).answer.isError).toBe(true);
   });
+
+  it('catches blind-guessed parameter names on directly listed tools and returns their schema', () => {
+    const activateSkill = {
+      name: 'activate_skill',
+      description: 'Activate a skill.',
+      inputSchema: { type: 'object', properties: { skill_name: { type: 'string' }, skill_id: { type: 'string' }, search: { type: 'string' } } },
+    };
+    const queryData = {
+      name: 'query_data',
+      description: 'Query offloaded data.',
+      inputSchema: { type: 'object', properties: { data_id: { type: 'string' }, operation: { type: 'string' }, query: { type: 'string' } }, required: ['data_id', 'operation'] },
+    };
+    const listedPlan = planToolList([activateSkill, queryData]);
+
+    const guessedAll = routeRelayCall(listedPlan, 'activate_skill', { name: 'codeforge/codeforge' });
+    expect(guessedAll.answer.isError).toBe(true);
+    expect(guessedAll.answer.text).toContain('Unknown argument(s) for activate_skill: name');
+    expect(guessedAll.answer.text).toContain('"skill_name"');
+
+    const guessedMixed = routeRelayCall(listedPlan, 'query_data', { dataId: 'd1', operation: 'search', pattern: 'foo' });
+    expect(guessedMixed.answer.isError).toBe(true);
+    expect(guessedMixed.answer.text).toContain('Unknown argument(s) for query_data: dataId, pattern');
+    expect(guessedMixed.answer.text).toContain('"data_id"');
+
+    expect(routeRelayCall(listedPlan, 'activate_skill', { skill_name: 'codeforge/codeforge' }))
+      .toEqual({ run: { name: 'activate_skill', args: { skill_name: 'codeforge/codeforge' } } });
+  });
+
+  it('does not false-reject over-declared required schemas or async control params', () => {
+    const overDeclared = {
+      name: 'seedance_api',
+      description: 'Video gen.',
+      inputSchema: { type: 'object', properties: { prompt: { type: 'string' }, seed: { type: 'number' } }, required: ['prompt', 'seed'] },
+    };
+    const strictDeferred = {
+      name: 'strict_deferred',
+      description: `Strict tool. ${'z'.repeat(40_000)}`,
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'], additionalProperties: false },
+    };
+    const mixedPlan = planToolList([overDeclared, strictDeferred]);
+
+    expect(routeRelayCall(mixedPlan, 'seedance_api', { prompt: 'a cat', _executeAsync: true }))
+      .toEqual({ run: { name: 'seedance_api', args: { prompt: 'a cat', _executeAsync: true } } });
+    expect(routeRelayCall(mixedPlan, USE_TOOL, { name: 'strict_deferred', arguments: { q: 'hi', _executeAsync: true } }))
+      .toEqual({ run: { name: 'strict_deferred', args: { q: 'hi', _executeAsync: true } } });
+  });
 });

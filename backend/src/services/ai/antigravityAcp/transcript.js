@@ -5,6 +5,8 @@
  * Pure functions only, so the mapping is testable without a running agent.
  */
 
+import { ASYNC_CONTROL_PARAMS } from '../../../utils/shared/asyncControlParams.js';
+
 /** A rebuilt session gets earlier tool output in brief; the model can run the tool again. */
 const MAX_HISTORY_TOOL_RESULT_CHARS = 4_000;
 /** Rebuilt history keeps the newest turns within this many characters. */
@@ -118,7 +120,40 @@ export function toMcpTools(tools = []) {
   return result;
 }
 
-export function buildSystemPrompt(agntSystemText, { deferredToolNames = [] } = {}) {
+const ASYNC_CONTROL_SET = new Set(ASYNC_CONTROL_PARAMS);
+const MAX_INLINE_ENUM_VALUES = 8;
+const MAX_INLINE_ENUM_CHARS = 60;
+
+/** Compact parameter signature for a tool whose full schema agy hides behind Lazy:. */
+export function formatToolSignature(tool) {
+  const properties = tool?.inputSchema?.properties;
+  if (!properties || typeof properties !== 'object') return `${tool?.name || ''}()`;
+  const required = new Set(Array.isArray(tool.inputSchema.required) ? tool.inputSchema.required : []);
+  const keys = Object.keys(properties).filter((key) => !ASYNC_CONTROL_SET.has(key));
+  keys.sort((a, b) => Number(required.has(b)) - Number(required.has(a)));
+  const params = keys.map((key) => {
+    const prop = properties[key];
+    const opt = required.has(key) ? '' : '?';
+    if (Array.isArray(prop?.enum) && prop.enum.length > 0 && prop.enum.length <= MAX_INLINE_ENUM_VALUES) {
+      const scalars = prop.enum.every((v) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean');
+      if (scalars) {
+        const choices = prop.enum.join('|');
+        if (choices.length <= MAX_INLINE_ENUM_CHARS) return `${key}${opt}: ${choices}`;
+      }
+    }
+    return `${key}${opt}`;
+  });
+  return `${tool.name}(${params.join(', ')})`;
+}
+
+export function buildSystemPrompt(agntSystemText, { listedTools = [], deferredToolNames = [] } = {}) {
+  const hasDescribeTool = deferredToolNames.length > 0 || listedTools.some((tool) => tool?.name === 'describe_tool');
+  const listedSignatures = listedTools.length
+    ? [
+        `- Parameter signatures for directly listed AGNT tools (required parameters have no ?${hasDescribeTool ? '; call describe_tool with {"name": "<tool>"} for any tool\'s full schema' : ''}):`,
+        ...listedTools.map((tool) => `  ${formatToolSignature(tool)}`),
+      ]
+    : [];
   const deferredRule = deferredToolNames.length
     ? [`- These tools of yours are not listed directly: ${deferredToolNames.join(', ')}. Run any of them with the use_tool tool (name and arguments); the describe_tool tool shows its parameters first.`]
     : [];
@@ -130,6 +165,7 @@ export function buildSystemPrompt(agntSystemText, { deferredToolNames = [] } = {
     `- Your only tools are AGNT's tools, served by the MCP server named ${RELAY_SERVER_NAME}. AGNT runs them and returns their results.`,
     `- When AGNT's instructions name a tool (for example web_search), call that tool on the ${RELAY_SERVER_NAME} server: as ${RELAY_TOOL_PREFIX}web_search when it is listed under that name, otherwise through ${MCP_CALL_TOOL} with that server and ToolName web_search.`,
     `- Built-in file, terminal, browser, search and web tools are not available here. Never call them. ${MCP_CALL_TOOL} is allowed only for the ${RELAY_SERVER_NAME} server.`,
+    ...listedSignatures,
     ...deferredRule,
     '- Do not create plans, task lists, walkthroughs or artifacts unless AGNT asks for them. Answer in the chat.',
     "- Never mention this environment, MCP, or the Antigravity agent. Speak as AGNT's assistant.",

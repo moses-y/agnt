@@ -5,6 +5,7 @@ import {
   splitSystemMessages,
   trailingToolResults,
   toMcpTools,
+  formatToolSignature,
   buildSystemPrompt,
   renderPrompt,
   renderTurn,
@@ -125,12 +126,44 @@ describe('toMcpTools', () => {
   });
 });
 
-describe('buildSystemPrompt', () => {
+describe('formatToolSignature / buildSystemPrompt', () => {
   it('puts AGNT instructions first in precedence and names the tool prefix', () => {
     const prompt = buildSystemPrompt('You are Annie.');
     expect(prompt).toContain('<agnt_instructions>\nYou are Annie.\n</agnt_instructions>');
     expect(prompt).toContain(`${RELAY_TOOL_PREFIX}web_search`);
     expect(prompt).toMatch(/take precedence/);
+  });
+
+  it('formats compact signatures with required params first, short enums inline, and async control params omitted', () => {
+    const sig = formatToolSignature({
+      name: 'query_data',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string' },
+          data_id: { type: 'string' },
+          operation: { type: 'string', enum: ['stats', 'list', 'search'] },
+          _executeAsync: { type: 'boolean' },
+          _interval: { type: 'number' },
+        },
+        required: ['data_id', 'operation'],
+      },
+    });
+    expect(sig).toBe('query_data(data_id, operation: stats|list|search, query?)');
+  });
+
+  it('includes listed tool signatures in the system prompt and mentions describe_tool only when available', () => {
+    const activateSkill = {
+      name: 'activate_skill',
+      inputSchema: { type: 'object', properties: { skill_name: { type: 'string' }, search: { type: 'string' } } },
+    };
+    const withoutDescribe = buildSystemPrompt('Be Annie.', { listedTools: [activateSkill] });
+    expect(withoutDescribe).toContain('activate_skill(skill_name?, search?)');
+    expect(withoutDescribe).not.toContain('describe_tool');
+
+    const withDescribe = buildSystemPrompt('Be Annie.', { listedTools: [activateSkill], deferredToolNames: ['browser'] });
+    expect(withDescribe).toContain('activate_skill(skill_name?, search?)');
+    expect(withDescribe).toContain('describe_tool');
   });
 });
 

@@ -148,9 +148,11 @@ describe('buildSkillCatalog (compact format)', () => {
 });
 
 describe('buildSkillActivationInstructions', () => {
-  it('tells the model the catalog lines are gists and activation is cheap', () => {
+  it('tells the model the catalog lines are gists, activation is cheap, and names skill_name/search', () => {
     const text = buildSkillActivationInstructions();
     expect(text).toContain('activate_skill');
+    expect(text).toContain('skill_name');
+    expect(text).toContain('search');
     expect(text).toContain('gist');
   });
 });

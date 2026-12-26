@@ -178,7 +178,10 @@ class AgySession {
     }
     await this.connection.ensureStarted();
     onStatus('Opening Antigravity session…');
-    const systemPrompt = buildSystemPrompt(this.systemText, { deferredToolNames: deferredNamesOf(this.toolPlan) });
+    const systemPrompt = buildSystemPrompt(this.systemText, {
+      listedTools: this.toolPlan.listed,
+      deferredToolNames: deferredNamesOf(this.toolPlan),
+    });
     const mode = this.connection.systemPromptMode();
     const session = await this.connection.request('session/new', {
       cwd: agyWorkspaceDir(),

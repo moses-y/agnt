@@ -442,32 +442,33 @@ export const communicationTools = {
         },
       },
     },
-    execute: async ({ skill_name, skill_id, allow_draft = false, version_id, search }, authToken, context) => {
+    execute: async ({ skill_name, name, skill_id, allow_draft = false, version_id, search }, authToken, context) => {
+      const requestedName = skill_name ?? name;
       try {
         if (typeof search === 'string' && search.trim()) {
-          if (skill_name || skill_id) throw new Error('Use search alone, or skill_name OR skill_id');
+          if (requestedName || skill_id) throw new Error('Use search alone, or skill_name OR skill_id');
           if (!context?.userId) throw new Error('User context required');
           return JSON.stringify({ success: true, matches: await searchInstalledSkills(search, context.userId) });
         }
-        if ((!skill_name && !skill_id) || (skill_name && skill_id)) throw new Error('Use skill_name OR skill_id');
+        if ((!requestedName && !skill_id) || (requestedName && skill_id)) throw new Error('Use skill_name OR skill_id');
         if (version_id && (!skill_id || !allow_draft)) throw new Error('Draft version requires skill_id and allow_draft');
         if (!context?.userId) throw new Error('User context required');
         if (!context.activatedSkills) context.activatedSkills = new Set();
         let skillContent = null, resources = null, source = null, identity = null;
         if (!skill_id) {
           const Discovery = (await import('../../SkillDiscoveryService.js')).default;
-          skillContent = await Discovery.getSkillContentFor(skill_name, context.userId);
+          skillContent = await Discovery.getSkillContentFor(requestedName, context.userId);
           if (skillContent) {
             source = 'filesystem';
             if (!isDefaultSkill({metadata:skillContent.frontmatter?.metadata}) && !allow_draft) throw new Error('Draft requires allow_draft for explicit review');
-            resources = await Discovery.listResourcesFor(skill_name, context.userId);
+            resources = await Discovery.listResourcesFor(requestedName, context.userId);
             identity = skillIdentity({ ...skillContent, metadata:skillContent.frontmatter?.metadata }, source);
           }
         }
         if (!skillContent) {
           const SkillModel = (await import('../../../models/SkillModel.js')).default;
           const owned = await SkillModel.findAll(context.userId);
-          const match = owned.find(skill => skill_id ? skill.id === skill_id : skill.name === skill_name || skill.slug === skill_name);
+          const match = owned.find(skill => skill_id ? skill.id === skill_id : skill.name === requestedName || skill.slug === requestedName);
           if (match) {
             if (!isDefaultSkill(match) && !allow_draft) throw new Error('Draft requires allow_draft for explicit review');
             let instructions = match.instructions;
@@ -514,7 +515,7 @@ export const communicationTools = {
           if (source === 'filesystem') {
             try {
               const SkillDiscoveryService = (await import('../../SkillDiscoveryService.js')).default;
-              supersededBy = await SkillDiscoveryService.getSupersededByFor(skill_name, context.userId);
+              supersededBy = await SkillDiscoveryService.getSupersededByFor(requestedName, context.userId);
             } catch { /* discovery unavailable */ }
           }
           const relationsPayload = buildActivationRelationsPayload({
@@ -550,9 +551,10 @@ export const communicationTools = {
         return JSON.stringify(result);
       } catch (error) {
         console.error('[activate_skill] Error:', error);
+        const target = requestedName || skill_id;
         return JSON.stringify({
           success: false,
-          error: `Failed to activate skill "${skill_name}": ${error.message}`,
+          error: target ? `Failed to activate skill "${target}": ${error.message}` : `Failed to activate skill: ${error.message}`,
         });
       }
     },

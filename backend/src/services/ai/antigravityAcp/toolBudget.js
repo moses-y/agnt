@@ -10,6 +10,7 @@
  */
 
 import { validateToolCall } from '../../../utils/shared/toolValidator.js';
+import { stripControlParams } from '../../../utils/shared/asyncControlParams.js';
 
 export const USE_TOOL = 'use_tool';
 export const DESCRIBE_TOOL = 'describe_tool';
@@ -73,8 +74,30 @@ export function planToolList(tools = [], { budgetChars = AGY_TOOL_BUDGET_CHARS }
 }
 
 /**
+ * Detect blind-guessed parameter names on directly listed tools (whose full
+ * schemas agy 1.5.27+ hides behind Lazy:) without false-rejecting plugins that
+ * over-declare `required`. Fires only when unknown keys are present AND either
+ * every supplied key is unknown or a required key is missing.
+ */
+function findGuessedArgKeys(tool, args) {
+  const schema = tool?.inputSchema;
+  const props = schema?.properties;
+  if (!props || typeof props !== 'object' || Object.keys(props).length === 0) return [];
+  if (schema.additionalProperties === true) return [];
+  const cleaned = stripControlParams(args);
+  const suppliedKeys = Object.keys(cleaned);
+  if (suppliedKeys.length === 0) return [];
+  const unknownKeys = suppliedKeys.filter((key) => !Object.prototype.hasOwnProperty.call(props, key));
+  if (unknownKeys.length === 0) return [];
+  if (unknownKeys.length === suppliedKeys.length) return unknownKeys;
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const missingRequired = required.some((key) => cleaned[key] === undefined || cleaned[key] === null);
+  return missingRequired ? unknownKeys : [];
+}
+
+/**
  * What to do with a call the model made through the relay:
- * answer it here (describe_tool, or a bad use_tool), or run `name` with `args` in AGNT.
+ * answer it here (describe_tool, or a bad use_tool / guessed args), or run `name` with `args` in AGNT.
  */
 export function routeRelayCall(plan, name, args = {}) {
   if (name === DESCRIBE_TOOL && plan.deferred.length) {
@@ -90,7 +113,7 @@ export function routeRelayCall(plan, name, args = {}) {
     // still correct them in the same turn, with the same validator AGNT applies.
     const tool = plan.byName.get(inner);
     const check = validateToolCall(
-      { function: { name: inner, arguments: JSON.stringify(innerArgs) } },
+      { function: { name: inner, arguments: JSON.stringify(stripControlParams(innerArgs)) } },
       [{ type: 'function', function: { name: inner, parameters: tool.inputSchema } }],
     );
     if (!check.valid) {
@@ -100,6 +123,16 @@ export function routeRelayCall(plan, name, args = {}) {
       } };
     }
     return { run: { name: inner, args: innerArgs } };
+  }
+  const listedTool = plan.byName.get(name);
+  if (listedTool) {
+    const badKeys = findGuessedArgKeys(listedTool, args);
+    if (badKeys.length > 0) {
+      return { answer: {
+        text: `Unknown argument(s) for ${name}: ${badKeys.join(', ')}. Retry ${name} with arguments matching this definition: ${JSON.stringify({ name, description: listedTool.description, parameters: listedTool.inputSchema })}`,
+        isError: true,
+      } };
+    }
   }
   return { run: { name, args } };
 }

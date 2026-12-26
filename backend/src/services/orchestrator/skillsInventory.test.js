@@ -81,9 +81,14 @@ describe('findLoadedSkills', () => {
     expect(findLoadedSkills(messages, estimate)).toEqual([{ name: 'flag-issue', tokens: 20, activations: 2 }]);
   });
 
-  it('tolerates junk input', () => {
+  it('tolerates junk input and recognizes the name fallback alias', () => {
     expect(findLoadedSkills(null, estimate)).toEqual([]);
     expect(findLoadedSkills([null, {}, { role: 'tool' }], estimate)).toEqual([]);
+    const aliasMessages = [
+      openAiCall('c1', { name: 'frontier-ratchet' }),
+      openAiResult('c1', 'x'.repeat(80)),
+    ];
+    expect(findLoadedSkills(aliasMessages, estimate)).toEqual([{ name: 'frontier-ratchet', tokens: 20, activations: 1 }]);
   });
 });
 
