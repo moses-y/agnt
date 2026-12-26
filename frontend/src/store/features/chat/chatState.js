@@ -62,6 +62,9 @@ export const chatState = {
     // /goal create flow flag: when true, the next submitted message creates a
     // new goal (POST /api/goals) and auto-attaches it instead of being chatted.
     goalCreateMode: false,
+    // Dual Mode toggle: when true, orchestrator turns run blind in parallel on
+    // two configured model families and synthesize with live tool verification.
+    dualMode: false,
     // NOTE: sidebar unread state used to live here as a localStorage-backed
     // id map. It is now DERIVED from server columns (last_read_at vs
     // updated_at on content_outputs) — see store/features/contentOutputs.js

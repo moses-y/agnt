@@ -72,6 +72,7 @@ import { mapOrderedComputerCalls } from '../../computerUse/operationQueue.js';
 import { captureComputerImages } from '../../computerUse/observationImages.js';
 import { createEagerToolRuns } from '../eagerToolRuns.js';
 import { persistTurnTranscript } from '../persistTurnTranscript.js';
+import { restoreDualUserMessage } from '../dualModeTurn.js';
 import { isGlobalFrontendEvent } from '../globalFrontendEvents.js';
 import * as ProviderRegistry from '../../ai/ProviderRegistry.js';
 import asyncToolQueue from '../../AsyncToolQueue.js';
@@ -145,6 +146,7 @@ console.error(`Error in universal chat handler (${chatType}), but CONTINUING PRO
 
 export async function finalizeTurn(turn) {
   const { userId, authToken, chatType, transport, signal, originalMessages, message, agentId, runtime, resolvedProvider, resolvedModel, streamAbortController, abortFromSupervisor, detachCancelOnClose, runtimeTimeout, isNewConversation, conversationId, sendEvent, allToolCallsForLogging, executionStartTime, conversationContext, tokenAccumulator, cacheRounds, activeRun, framedDeltas, lineFramer, openToolCalls, latestUserMessage, savedFiles, agentExecutionPromise, toolExecutionDetails, rawSendEvent } = turn;
+restoreDualUserMessage(turn);
 turn.messages = sanitizeOrphanToolCalls(turn.messages);
     turn.messages = sanitizeUnexpectedToolResults(turn.messages);
     turn.messages = sanitizeEmptyAssistantMessages(turn.messages);

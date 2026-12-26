@@ -225,13 +225,13 @@ if (files.length > 0 && requestBody && typeof requestBody === 'object') {
   // profile = exactly today's behaviour. See orchestrator/runtimeOptions.js.
   let runtime;
   try {
-    runtime = resolveRuntimeOptions(requestBody?.runtime);
+    runtime = resolveRuntimeOptions(turn.internalRuntime || requestBody?.runtime);
   } catch (runtimeError) {
     return { earlyReturn: true, value: transport.reject(runtimeError.status || 400, runtimeError.message) };
   }
   // Scoped to the agent endpoints for now: the main chat and the forges carry
   // page-context and resume semantics this has not been validated against.
-  if (runtime.explicit && chatType !== 'agent') {
+  if (!turn.internalRuntime && runtime.explicit && chatType !== 'agent') {
     return { earlyReturn: true, value: transport.reject(400, 'The runtime option is supported on /agents/:id/chat and /agents/:id/chat-stream only.') };
   }
   if (runtime.limits.maxToolRounds !== null) {
@@ -913,6 +913,12 @@ if (files.length > 0 && requestBody && typeof requestBody === 'object') {
   const cacheRounds = createCacheRoundTracker({ carried: priorContext?._cacheRoundState ?? null });
 
   
-  Object.assign(turn, { toolOutputCap, config, originalMessages, message, agentId, agentContext, voiceMode, textMode, skillId, skillInstructions, skillName, skillDescription, skillAllowedTools, runtime, reasoningEnabled, reasoningValue, resolvedProvider, resolvedModel, providerChain, messageInput, streamAbortController, abortFromSupervisor, detachCancelOnClose, runtimeTimeout, isNewConversation, conversationId, userMessageId, sendEvent, unfirehoseSession, openToolCalls, allToolCallsForLogging, executionStartTime, toolExecutionIds, latestUserMessage, conversationContext, priorContext, tokenAccumulator, cacheRounds, activeRun, framedDeltas, lineFramer, requestHasPin, __routing, __routingSettings, __dynamicRouting, workspaceHasAiOverride, persistDefaultNormalized, rawEnabledTools, storedConvSettings, convSettings, resolvedTurn, resumedPrefix, seededCalibration, rawSendEvent });
+  const dualMode = Boolean(
+    (requestBody?.dualMode === true || requestBody?.dualMode === 'true') &&
+    chatType === 'orchestrator' &&
+    !turn.internalRuntime &&
+    !requestBody?._dualBranch,
+  );
+  Object.assign(turn, { dualMode, toolOutputCap, config, originalMessages, message, agentId, agentContext, voiceMode, textMode, skillId, skillInstructions, skillName, skillDescription, skillAllowedTools, runtime, reasoningEnabled, reasoningValue, resolvedProvider, resolvedModel, providerChain, messageInput, streamAbortController, abortFromSupervisor, detachCancelOnClose, runtimeTimeout, isNewConversation, conversationId, userMessageId, sendEvent, unfirehoseSession, openToolCalls, allToolCallsForLogging, executionStartTime, toolExecutionIds, latestUserMessage, conversationContext, priorContext, tokenAccumulator, cacheRounds, activeRun, framedDeltas, lineFramer, requestHasPin, __routing, __routingSettings, __dynamicRouting, workspaceHasAiOverride, persistDefaultNormalized, rawEnabledTools, storedConvSettings, convSettings, resolvedTurn, resumedPrefix, seededCalibration, rawSendEvent });
   return { earlyReturn: false };
 }

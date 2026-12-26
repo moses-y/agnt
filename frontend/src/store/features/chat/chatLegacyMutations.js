@@ -526,4 +526,10 @@ export const chatLegacyMutations = {
     // SCOPED MUTATIONS (per-conversation)
     // ============================================
 
+    SET_DUAL_MODE(state, enabled) {
+      state.dualMode = Boolean(enabled);
+    },
+    TOGGLE_DUAL_MODE(state) {
+      state.dualMode = !state.dualMode;
+    },
 };

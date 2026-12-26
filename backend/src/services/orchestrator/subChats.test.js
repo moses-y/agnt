@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
-  startSubChat, createHeadlessTransport, buildReport, subChatTitle, runningSubChatCount, isSubChatRunning, MAX_RUNNING_SUB_CHATS,
+  startSubChat, continueSubChat, createHeadlessTransport, buildReport, subChatTitle, runningSubChatCount, isSubChatRunning, MAX_RUNNING_SUB_CHATS,
 } from './subChats.js';
 import { _resetReportsForTests } from './subChatReports.js';
 
@@ -236,5 +236,162 @@ describe('helpers', () => {
     const report = buildReport({ title: 't', outputId: 'o', outcome: { ok: true, content: 'a'.repeat(10000), error: null } });
     expect(report.content).toContain('truncated');
     expect(report.content.length).toBeLessThan(7500);
+  });
+});
+
+describe('startSubChat / continueSubChat model pinning & peer_family', () => {
+  const PARENT = { id: 'out-main', conversation_id: 'conv-main', group_id: 'grp-1' };
+
+  it('pins an explicit provider/model via ConversationSettingsModel and preserves it on continueSubChat', async () => {
+    const convSettings = new Map();
+    const { deps, calls, finishRun } = makeDeps({ parent: PARENT });
+    deps.ConversationSettingsModel = {
+      upsert: vi.fn(async (row) => {
+        convSettings.set(row.conversationId, {
+          provider: row.provider,
+          model: row.model,
+          routing_mode: row.routingMode,
+        });
+        return row;
+      }),
+      get: vi.fn(async (id) => convSettings.get(id) || null),
+    };
+    deps.loadHistory = vi.fn(async () => [{ role: 'user', content: 'Initial task' }]);
+
+    const started = await startSubChat(
+      {
+        userId: 'u-pin',
+        authToken: 'Bearer t',
+        parentConversationId: 'conv-main',
+        title: 'Opus review',
+        prompt: 'Audit this architecture.',
+        provider: 'Claude-Code',
+        model: 'claude-fable-5-2',
+      },
+      deps,
+    );
+
+    expect(started.success).toBe(true);
+    expect(started.provider).toBe('claude-code');
+    expect(started.model).toBe('claude-fable-5-2');
+    expect(deps.ConversationSettingsModel.upsert).toHaveBeenCalledWith({
+      conversationId: started.conversationId,
+      userId: 'u-pin',
+      provider: 'claude-code',
+      model: 'claude-fable-5-2',
+      routingMode: 'pinned',
+    });
+    expect(calls.segments[0].body).toMatchObject({
+      provider: 'claude-code',
+      model: 'claude-fable-5-2',
+      routingMode: 'pinned',
+      persistDefault: false,
+    });
+
+    finishRun();
+    await started.finished;
+
+    // Follow-up via continueSubChat keeps the pinned peer model instead of resetting to default
+    const contSegments = [];
+    const contDeps = {
+      ...deps,
+      ContentOutputModel: {
+        ...deps.ContentOutputModel,
+        findMetaById: vi.fn(async (id) => ({ id, title: 'Opus review', conversation_id: started.conversationId })),
+      },
+      ConversationRoleModel: {
+        ...deps.ConversationRoleModel,
+        roleOf: vi.fn(async (id) => (id === 'out-main' ? { role: 'main', parent_output_id: null } : { role: 'sub', parent_output_id: 'out-main' })),
+      },
+      executeChatSegment: vi.fn(async (input) => {
+        if (input.body.conversationId === started.conversationId) {
+          contSegments.push(input);
+        }
+        input.transport.send('final_content', { content: 'Checked retry path.' });
+      }),
+    };
+
+    const continued = await continueSubChat(
+      {
+        userId: 'u-pin',
+        authToken: 'Bearer t',
+        mainConversationId: 'conv-main',
+        outputId: started.outputId,
+        message: 'Check the retry path too.',
+      },
+      contDeps,
+    );
+    expect(continued.success).toBe(true);
+    await continued.finished;
+    expect(contSegments).toHaveLength(1);
+    expect(contSegments[0].body).toMatchObject({
+      provider: 'claude-code',
+      model: 'claude-fable-5-2',
+      routingMode: 'pinned',
+      persistDefault: false,
+    });
+  });
+
+  it('resolves peer_family: true to the opposite configured model family', async () => {
+    const { deps, calls, finishRun } = makeDeps({ parent: PARENT });
+    deps.ConversationSettingsModel = { upsert: vi.fn(async (r) => r), get: vi.fn(async () => null) };
+    deps.resolvePeerModel = vi.fn(async () => ({
+      provider: 'claude-code',
+      model: 'claude-fable-5-2',
+      family: 'anthropic',
+      source: 'fallback',
+    }));
+
+    const started = await startSubChat(
+      {
+        userId: 'u-peer',
+        authToken: 'Bearer t',
+        parentConversationId: 'conv-main',
+        title: 'Blind second opinion',
+        prompt: 'Analyze the cache design.',
+        peerFamily: true,
+        parentProvider: 'antigravity',
+        parentModel: 'gemini-4-neon',
+      },
+      deps,
+    );
+
+    expect(started.success).toBe(true);
+    expect(started.provider).toBe('claude-code');
+    expect(started.model).toBe('claude-fable-5-2');
+    expect(deps.resolvePeerModel).toHaveBeenCalledWith({
+      userId: 'u-peer',
+      currentProvider: 'antigravity',
+      currentModel: 'gemini-4-neon',
+    });
+    expect(calls.segments[0].body).toMatchObject({
+      provider: 'claude-code',
+      model: 'claude-fable-5-2',
+      routingMode: 'pinned',
+      persistDefault: false,
+    });
+    finishRun();
+    await started.finished;
+  });
+
+  it('fails cleanly before creating a conversation when peer_family has no peer configured', async () => {
+    const { deps, calls } = makeDeps({ parent: PARENT });
+    deps.resolvePeerModel = vi.fn(async () => null);
+
+    const refused = await startSubChat(
+      {
+        userId: 'u-nopeer',
+        parentConversationId: 'conv-main',
+        title: 'Second opinion',
+        prompt: 'Check this.',
+        peerFamily: true,
+      },
+      deps,
+    );
+
+    expect(refused.success).toBe(false);
+    expect(refused.error).toMatch(/cross-family peer/i);
+    expect(deps.ContentOutputModel.createOrUpdate).not.toHaveBeenCalled();
+    expect(calls.segments).toEqual([]);
   });
 });

@@ -32,6 +32,7 @@ import { runTurnTierStreaming } from './orchestrator/turn/turnTierStreaming.js';
 import { runTurnToolLoop } from './orchestrator/turn/turnToolLoop.js';
 import { tryReflexFastPath } from './orchestrator/turn/turnReflex.js';
 import { handleTurnError, finalizeTurn } from './orchestrator/turn/turnFinalizer.js';
+import { runDualModePrepass } from './orchestrator/dualModeTurn.js';
 
 export {
   stashSteer,
@@ -94,7 +95,7 @@ async function findWaitingSubChat(userId, conversationId) {
 }
 
 
-export async function executeChatSegment({ userId, authToken, files = [], body: requestBody, chatType, originClientId = null, transport, signal, assertOwnership, dispatchTool, preparedHistory, preparedState, managedAsyncCallbacks }, context = {}) {
+export async function executeChatSegment({ userId, authToken, files = [], body: requestBody, chatType, originClientId = null, transport, signal, assertOwnership, dispatchTool, preparedHistory, preparedState, managedAsyncCallbacks, internalRuntime = null }, context = {}) {
   const turn = {
     userId,
     authToken,
@@ -109,6 +110,7 @@ export async function executeChatSegment({ userId, authToken, files = [], body: 
     preparedHistory,
     preparedState,
     managedAsyncCallbacks,
+    internalRuntime,
     context,
   };
 
@@ -122,6 +124,9 @@ export async function executeChatSegment({ userId, authToken, files = [], body: 
     createTurnToolRunner(turn);
     const handledByReflex = await tryReflexFastPath(turn);
     if (!handledByReflex) {
+      if (turn.dualMode) {
+        await runDualModePrepass(turn, { executeSegment: executeChatSegment });
+      }
       await runTurnTierStreaming(turn);
       await runTurnToolLoop(turn);
     }

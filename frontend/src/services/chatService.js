@@ -56,6 +56,7 @@ export async function streamChat({
   // opinion, which the server reads as a pin when a provider/model pair is
   // present — the backward-compatible path for every pre-routing caller.
   routingMode,
+  dualMode = false,
   // Turn-only provider: do not write it back as the account default. This was
   // accepted by callers and then dropped on the floor here, so a workspace
   // with its own provider silently rewrote the account-wide default on every
@@ -103,6 +104,7 @@ export async function streamChat({
   if (reasoningValue !== undefined) bodyFields.reasoningValue = reasoningValue;
   if (reasoningEnabled !== undefined) bodyFields.reasoningEnabled = reasoningEnabled;
   if (routingMode !== undefined) bodyFields.routingMode = routingMode;
+  if (dualMode) bodyFields.dualMode = true;
   if (persistDefault !== undefined) bodyFields.persistDefault = persistDefault;
   if (userMessageId) bodyFields.userMessageId = userMessageId;
   if (skipLocalAnswer) bodyFields.skipLocalAnswer = true;

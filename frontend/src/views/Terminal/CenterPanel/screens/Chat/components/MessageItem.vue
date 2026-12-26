@@ -501,6 +501,7 @@ import SubChatCard from './SubChatCard.vue';
 import { lazyComponent } from '@/utils/chunkRecovery.js';
 import { useStore } from 'vuex';
 import DOMPurify from 'dompurify';
+import './messageDetails.css';
 import 'highlight.js/styles/atom-one-dark.css';
 
 import defaultAvatar from '@/assets/images/annie-avatar.png';
@@ -992,7 +993,6 @@ export default {
     const previewSharePath = ref('');
 
     // AGNT Creations API URL (single-snippet path only)
-
 
     // Computed embed code
     const shareEmbedCode = computed(() => {
@@ -1960,7 +1960,7 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
           'h4',
           'h5',
           'h6',
-          'blockquote',
+          'blockquote', 'details', 'summary',
           'table',
           'thead',
           'tbody',
@@ -2019,7 +2019,7 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
           'name',
           'disabled',
           'readonly',
-          'checked',
+          'checked', 'open',
           'controls',
           'autoplay',
           'loop',

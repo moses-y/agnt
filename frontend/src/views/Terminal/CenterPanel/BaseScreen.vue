@@ -173,6 +173,7 @@
                 <i v-if="isConversationModelPinned" class="fas fa-thumbtack chat-provider-pin"></i>
               </button>
             </Tooltip>
+            <DualModeToggleButton v-if="!isStreaming" :effective-model-label="effectiveModelLabel" />
             <Tooltip text="Tools this chat may use" width="auto">
               <button v-if="!isStreaming" @click="toggleToolSelector" class="chat-tools-button">
                 <i class="fas fa-wrench"></i>
@@ -296,6 +297,7 @@ import ChatProviderSelector from './screens/Chat/components/ChatProviderSelector
 import { useCornerAnchor, findVisibleAnchor } from '@/utils/cornerAnchor.js';
 import { clickKeepsFocus } from '@/utils/chatFocusClaim.js';
 import ChatToolSelector from './screens/Chat/components/ChatToolSelector.vue';
+import DualModeToggleButton from './screens/Chat/components/DualModeToggleButton.vue';
 // import PromoBanner from '@/views/_components/common/PromoBanner.vue';
 import Tooltip from '@/views/Terminal/_components/Tooltip.vue';
 import ChatStopButton from '@/views/_components/chat/ChatStopButton.vue';
@@ -310,7 +312,7 @@ import { isPanelCollapsed, setPanelCollapsed } from './panelCollapse.js';
 
 export default {
   name: 'BaseScreen',
-  components: { LeftPanel, RightPanel, ChatProviderSelector, ChatToolSelector, Tooltip, ChatStopButton, CommandMenu },
+  components: { LeftPanel, RightPanel, ChatProviderSelector, ChatToolSelector, DualModeToggleButton, Tooltip, ChatStopButton, CommandMenu },
   props: {
     // Layout defaults live in screenRegistry.js, keyed by screenId. An
     // explicitly passed prop always wins (screens with dynamic panels).
@@ -881,7 +883,6 @@ export default {
     // reaches the engines through an assigned hook rather than by name — see
     // stopAllVoiceSessions.
     stopAllVoiceSessions = stopVoice;
-
 
     const handlePanelAction = async (action, payload) => {
       if (action === 'close-panel') {
@@ -1665,7 +1666,6 @@ export default {
     );
 
     watch(currentUserInput, autoResizeTextarea);
-
 
     // No watch on an app-wide collapse value: there is none. Each screen
     // remembers its own (panelCollapse.js); watching a shared value is what

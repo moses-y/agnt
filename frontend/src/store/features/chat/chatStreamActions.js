@@ -306,6 +306,9 @@ export const chatStreamActions = {
           if (skipLocalAnswer) {
             formData.append('skipLocalAnswer', 'true');
           }
+          if (state.dualMode && !resolvedAgentId) {
+            formData.append('dualMode', 'true');
+          }
           // Send enabled tools — per-channel override wins, falls back to
           // legacy global key for users who haven't configured this chat yet.
           // We send the array even when it is *empty* so the backend can
@@ -353,6 +356,7 @@ export const chatStreamActions = {
             voiceMode: isVoiceTurn || undefined,
             // Regenerate asks a model again rather than repeating a remembered reply.
             skipLocalAnswer: skipLocalAnswer || undefined,
+            dualMode: state.dualMode && !resolvedAgentId ? true : undefined,
           });
         }
 

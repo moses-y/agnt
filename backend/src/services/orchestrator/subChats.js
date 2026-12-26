@@ -33,6 +33,7 @@
 import { randomUUID } from 'crypto';
 import { createHeadlessTransport } from './headlessTransport.js';
 import { queueReport, defaultReportDeps, buildReport, lastAnswerOf } from './subChatReports.js';
+import { resolvePeerModel, validateExplicitModelPin } from './peerModelResolver.js';
 import {
   runningByUser,
   runningOutputIds,
@@ -60,8 +61,15 @@ export function subChatTitle(title, prompt) {
 }
 
 async function defaultDeps() {
-  const [{ default: ContentOutputModel }, { serializeTranscript }, { broadcastToUser, RealtimeEvents }, reportDeps] = await Promise.all([
+  const [
+    { default: ContentOutputModel },
+    { default: ConversationSettingsModel },
+    { serializeTranscript },
+    { broadcastToUser, RealtimeEvents },
+    reportDeps,
+  ] = await Promise.all([
     import('../../models/ContentOutputModel.js'),
+    import('../../models/ConversationSettingsModel.js'),
     import('./transcriptProjection.js'),
     import('../../utils/realtimeSync.js'),
     defaultReportDeps(),
@@ -71,10 +79,42 @@ async function defaultDeps() {
     // the report/phone collaborators.
     ...reportDeps,
     ContentOutputModel,
+    ConversationSettingsModel,
+    resolvePeerModel,
+    validateExplicitModelPin,
     serializeTranscript,
     broadcastToUser,
     RealtimeEvents,
   };
+}
+
+/** Resolve an optional model pin (explicit provider/model or peer_family). */
+async function resolveSubChatModelPin(deps, { userId, provider, model, peerFamily, parentProvider, parentModel }) {
+  const hasExplicit = Boolean(
+    (typeof provider === 'string' && provider.trim()) ||
+    (typeof model === 'string' && model.trim()),
+  );
+  if (hasExplicit) {
+    const validate = deps.validateExplicitModelPin || validateExplicitModelPin;
+    const checked = validate({ provider, model, fallbackProvider: parentProvider || null });
+    if (!checked.ok) return { error: checked.error };
+    return { pin: { provider: checked.provider, model: checked.model } };
+  }
+  if (peerFamily === true) {
+    const resolver = deps.resolvePeerModel || resolvePeerModel;
+    const peer = await resolver({
+      userId,
+      currentProvider: parentProvider || null,
+      currentModel: parentModel || null,
+    });
+    if (!peer) {
+      return {
+        error: 'No configured cross-family peer model is available. Configure a fallback provider from another model family in Settings, or pass explicit provider and model.',
+      };
+    }
+    return { pin: { provider: peer.provider, model: peer.model } };
+  }
+  return { pin: null };
 }
 
 /**
@@ -83,7 +123,7 @@ async function defaultDeps() {
  *
  * @returns {Promise<object>} { success, outputId, conversationId, title } or { success:false, error }
  */
-export async function startSubChat({ userId, authToken, parentConversationId, title, prompt }, injected = null) {
+export async function startSubChat({ userId, authToken, parentConversationId, title, prompt, provider = null, model = null, peerFamily = false, parentProvider = null, parentModel = null }, injected = null) {
   if (!userId) return { success: false, error: 'An authenticated user is required.' };
   if (typeof prompt !== 'string' || !prompt.trim()) return { success: false, error: 'prompt is required: the full task for the new chat.' };
   if (prompt.length > MAX_PROMPT_CHARS) return { success: false, error: `prompt is too long (max ${MAX_PROMPT_CHARS} characters). Put large material in a file and reference it.` };
@@ -109,6 +149,16 @@ export async function startSubChat({ userId, authToken, parentConversationId, ti
     };
   }
 
+  const { pin, error: pinError } = await resolveSubChatModelPin(deps, {
+    userId,
+    provider,
+    model,
+    peerFamily: peerFamily === true,
+    parentProvider,
+    parentModel,
+  });
+  if (pinError) return { success: false, error: pinError };
+
   const outputId = randomUUID();
   const conversationId = randomUUID();
   const userMessageId = `msg-user-${Date.now()}-${outputId.slice(0, 8)}`;
@@ -133,11 +183,42 @@ export async function startSubChat({ userId, authToken, parentConversationId, ti
     id: outputId, title: chatTitle, contentType: 'conversation', userId, output, subChatOf: parent?.id || null, timestamp: new Date().toISOString(),
   });
 
+  if (pin) {
+    await deps.ConversationSettingsModel?.upsert?.({
+      conversationId,
+      userId,
+      provider: pin.provider,
+      model: pin.model,
+      routingMode: 'pinned',
+    });
+  }
+
+  const launchBody = pin
+    ? {
+        message: task,
+        userMessageId,
+        history: [],
+        conversationId,
+        provider: pin.provider,
+        model: pin.model,
+        routingMode: 'pinned',
+        persistDefault: false,
+      }
+    : { message: task, userMessageId, history: [], conversationId };
+
   const finished = launch(deps, {
     userId, authToken, outputId, conversationId, parentConversationId, title: chatTitle,
-    body: { message: task, userMessageId, history: [], conversationId },
+    body: launchBody,
   });
-  return { success: true, outputId, conversationId, title: chatTitle, parentOutputId: parent?.id || null, finished };
+  return {
+    success: true,
+    outputId,
+    conversationId,
+    title: chatTitle,
+    parentOutputId: parent?.id || null,
+    ...(pin ? { provider: pin.provider, model: pin.model } : {}),
+    finished,
+  };
 }
 
 /**
@@ -236,13 +317,21 @@ export async function continueSubChat({ userId, authToken, mainConversationId, o
 
   await deps.ConversationRoleModel.setTaskState(userId, [outputId], 'running');
   const history = await deps.loadHistory(conversationId, userId);
+  const convSettings = await deps.ConversationSettingsModel?.get?.(conversationId).catch(() => null);
+  const hasPinnedModel = Boolean(convSettings?.provider && convSettings?.model);
   const finished = launch(deps, {
     userId, authToken, outputId, conversationId, parentConversationId: mainConversationId, title,
     body: {
       messages: [...history, { role: 'user', content: `[The user's answer, relayed by the Main chat]\n\n${text}` }],
       userMessageId: `msg-user-${Date.now()}-${outputId.slice(0, 8)}`,
       conversationId,
-      routingMode: 'default',
+      ...(hasPinnedModel
+        ? {
+            provider: convSettings.provider,
+            model: convSettings.model,
+            routingMode: convSettings.routing_mode || 'pinned',
+          }
+        : { routingMode: 'default' }),
       persistDefault: false,
     },
   });

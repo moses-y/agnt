@@ -103,6 +103,18 @@ export const communicationTools = {
               type: 'string',
               description: 'The full, self-contained task for the new chat. It is sent as that chat\'s first message.',
             },
+            peer_family: {
+              type: 'boolean',
+              description: 'When true, pin the new chat to a configured model from a DIFFERENT model family than the current chat for an independent cross-family second opinion. Pass only the raw problem and evidence — never your own draft.',
+            },
+            provider: {
+              type: 'string',
+              description: 'Optional provider key or name to pin the new chat to (e.g. "claude-code", "antigravity", "openai").',
+            },
+            model: {
+              type: 'string',
+              description: 'Optional model id to pin the new chat to (e.g. "claude-fable-5-2", "gemini-4-neon").',
+            },
           },
           required: ['title', 'prompt'],
         },
@@ -117,12 +129,18 @@ export const communicationTools = {
           parentConversationId: context?.conversationId || null,
           title: args?.title,
           prompt: args?.prompt,
+          provider: args?.provider,
+          model: args?.model,
+          peerFamily: args?.peer_family === true,
+          parentProvider: context?.normalizedProvider || context?.provider || null,
+          parentModel: context?.model || null,
         });
         if (!result.success) return JSON.stringify(result);
         const { finished: _backgroundRun, ...started } = result;
+        const modelSuffix = started.provider && started.model ? ` on ${started.provider}/${started.model}` : '';
         return JSON.stringify({
           ...started,
-          message: `Started "${started.title}" in a new chat. It works in the background and reports back here when done — tell the user it has started and move on.`,
+          message: `Started "${started.title}" in a new chat${modelSuffix}. It works in the background and reports back here when done — tell the user it has started and move on.`,
         });
       } catch (error) {
         return JSON.stringify({ success: false, error: `Could not start the chat: ${error.message}` });
