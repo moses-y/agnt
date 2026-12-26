@@ -331,6 +331,75 @@ export const userAuthActions = {
         return { success: false, error: errorMessage };
       }
     },
+    async exchangeGoogleSignInCode({ commit, dispatch, state }, code) {
+      const trimmed = typeof code === 'string' ? code.trim() : '';
+      if (!trimmed) {
+        return { success: false, error: 'Please enter the sign-in code.' };
+      }
+      try {
+        const response = await axios.post(
+          `${API_CONFIG.REMOTE_URL}/users/auth/google/exchange`,
+          { code: trimmed },
+          { withCredentials: true },
+        );
+
+        if (response.data.success && response.data.token) {
+          commit('SET_TOKEN', response.data.token);
+          commit('SET_USER', {
+            id: response.data.userId,
+            name: response.data.name,
+            email: response.data.email,
+            authMethod: response.data.authMethod || 'google',
+          });
+
+          const sessionState = await dispatch('verifySession');
+          if (sessionState !== SESSION.VALID) {
+            return { success: false, error: sessionRejectedMessage(state.lastAuthFailure) };
+          }
+          return { success: true };
+        }
+        return { success: false, error: 'Sign-in code exchange failed.' };
+      } catch (error) {
+        const errorMessage = error.response?.data?.error || 'Invalid or expired sign-in code. Please try again.';
+        return { success: false, error: errorMessage };
+      }
+    },
+    async fetchRedirectOrigins({ state }) {
+      if (!state.token) return { success: false, origins: [] };
+      try {
+        const response = await axios.get(`${API_CONFIG.REMOTE_URL}/users/redirect-origins`, {
+          headers: { Authorization: `Bearer ${state.token}` },
+        });
+        return { success: true, origins: response.data?.origins || [] };
+      } catch (error) {
+        return { success: false, origins: [], error: error.response?.data?.error || 'Failed to load saved addresses.' };
+      }
+    },
+    async saveRedirectOrigin({ state }, origin) {
+      if (!state.token) return { success: false, error: 'Not signed in.' };
+      try {
+        const response = await axios.post(
+          `${API_CONFIG.REMOTE_URL}/users/redirect-origins`,
+          { origin },
+          { headers: { Authorization: `Bearer ${state.token}` } },
+        );
+        return { success: true, origin: response.data?.origin, origins: response.data?.origins || [] };
+      } catch (error) {
+        return { success: false, error: error.response?.data?.error || 'Failed to save address.' };
+      }
+    },
+    async deleteRedirectOrigin({ state }, origin) {
+      if (!state.token) return { success: false, error: 'Not signed in.' };
+      try {
+        const response = await axios.delete(`${API_CONFIG.REMOTE_URL}/users/redirect-origins`, {
+          headers: { Authorization: `Bearer ${state.token}` },
+          data: { origin },
+        });
+        return { success: true, origins: response.data?.origins || [] };
+      } catch (error) {
+        return { success: false, error: error.response?.data?.error || 'Failed to remove address.' };
+      }
+    },
     async devLogin({ commit }) {
       if (process.env.NODE_ENV === 'development') {
         const mockToken = 'dev-' + Math.random().toString(36).substring(2);

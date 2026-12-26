@@ -47,6 +47,8 @@
             <a href="#" @click.prevent="cancelDesktopSignIn">Cancel</a>
           </p>
 
+          <CustomOriginAuth mode="code" :expanded="showGoogleCodeBox" @signed-in="onGoogleCodeSignedIn" />
+
           <p class="helper-text">
             By continuing, you agree to the
             <a href="#" @click.prevent="openTermsModal('license')">AGNT Community Core License</a>,
@@ -99,6 +101,7 @@
     <div v-else class="user-info">
       <h2>Welcome back, {{ displayPseudonym }}.</h2>
       <p class="user-subtitle">You're securely signed in to your AGNT workspace.</p>
+      <CustomOriginAuth mode="saved" />
       <button class="logout" @click="logout">Sign out</button>
     </div>
 
@@ -113,15 +116,17 @@ import { useStore } from 'vuex';
 import { useRouter } from 'vue-router';
 import SvgIcon from '@/views/_components/common/SvgIcon.vue';
 import TermsPrivacyModal from '@/components/TermsPrivacyModal.vue';
+import CustomOriginAuth from './CustomOriginAuth.vue';
 import { API_CONFIG } from '@/tt.config.js';
 import { consumeAdoptedToken, looksLikeJwt } from '@/store/auth/urlSessionToken.js';
 import { isTrustedOAuthMessageOrigin } from '@/utils/oauthMessageOrigin.js';
 import { isTrustedAuthMessageSender } from '@/utils/authMessageSender.js';
 import { canUseDesktopSignIn, startDesktopSignIn } from '@/services/desktopSignIn.js';
+import { isStandardSignInOrigin } from '@/utils/signInOrigin.js';
 
 export default {
   name: 'AuthSection',
-  components: { SvgIcon, TermsPrivacyModal },
+  components: { SvgIcon, TermsPrivacyModal, CustomOriginAuth },
   setup(props, { emit }) {
     const store = useStore();
     const router = useRouter();
@@ -145,6 +150,7 @@ export default {
     // Terms/Privacy modal state
     const showTermsModal = ref(false);
     const termsModalTab = ref('terms');
+    const showGoogleCodeBox = ref(false);
 
     // A desktop sign-in in flight. Held so a second click cannot leave the
     // first one polling for three minutes behind the user's back.
@@ -214,6 +220,9 @@ export default {
       stopPopupListener?.();
 
       const redirectUrl = `${window.location.origin}/settings`;
+      if (!isStandardSignInOrigin(window.location.origin)) {
+        showGoogleCodeBox.value = true;
+      }
       const width = 600;
       const height = 700;
       const left = window.screen.width / 2 - width / 2;
@@ -344,6 +353,13 @@ export default {
       await sendMagicLink();
     };
 
+    const onGoogleCodeSignedIn = () => {
+      stopPopupListener?.();
+      showGoogleCodeBox.value = false;
+      const returnTo = new URLSearchParams(window.location.search).get('returnTo');
+      router.push(returnTo || '/');
+    };
+
     const logout = () => {
       store.dispatch('userAuth/logout');
       router.push('/');
@@ -443,6 +459,8 @@ export default {
       closeModal,
       resendCode,
       logout,
+      showGoogleCodeBox,
+      onGoogleCodeSignedIn,
       showTermsModal,
       termsModalTab,
       openTermsModal,
