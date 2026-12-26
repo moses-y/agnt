@@ -305,6 +305,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
 
       const stepInput = { conversation, toolset, context, onChunk };
       let step;
+      let stepMode = plan.mode;
       try {
         step = await this.sendAndReadStep(session, plan, stepInput);
       } catch (error) {
@@ -314,6 +315,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         clearResumable(key, storePath);
         onChunk?.({ type: 'status', text: 'Starting Claude Code…' });
         session = await this.startSession({ system, token, effort, toolset });
+        stepMode = 'fresh';
         try {
           step = await this.sendAndReadStep(session, { mode: 'fresh' }, stepInput);
         } catch (retryError) {
@@ -326,6 +328,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         responseMessage: step.responseMessage,
         toolCalls: step.toolCalls,
         heldFrom: session.heldFrom || 0,
+        previous: stepMode === 'fresh' ? null : session.sync,
       });
       this.persistResumableSession(key, storePath, session);
       if (conversationId || step.toolCalls.length) returnSession(key, session);

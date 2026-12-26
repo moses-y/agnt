@@ -340,6 +340,7 @@ export class CodexAppServerAdapter extends BaseAdapter {
         responseMessage: step.responseMessage,
         toolCalls: step.toolCalls,
         heldFrom,
+        previous: plan.mode === 'fresh' ? null : session.sync,
       });
       this.persistResumableThread(key, storePath, session);
       if (conversationId || step.toolCalls.length) returnSession(key, session);

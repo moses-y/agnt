@@ -132,7 +132,13 @@ function heldPrefix(held, incoming) {
 /**
  * What to do with a session given the conversation AGNT sent.
  *
- * @param {{ skeletons: string[], outstanding: string[] } | null} state  what the session has seen
+ * When a fresh replay was cut to maxChars, `state.omitted` records the skipped
+ * prefix skeletons while `state.skeletons` records only what the session holds.
+ * Matching against `[...omitted, ...skeletons]` keeps a live cut session on its
+ * warm prefix instead of re-cutting on every subsequent round, while edits or
+ * rewinds into the omitted prefix still miss and start fresh.
+ *
+ * @param {{ skeletons: string[], outstanding: string[], omitted?: string[] } | null} state  what the session has seen
  * @returns {{ mode: 'fresh' }
  *   | { mode: 'results', results: {id,content,isError}[], note: string }
  *   | { mode: 'turn', messages: object[] }}
@@ -140,7 +146,8 @@ function heldPrefix(held, incoming) {
 export function planSync(state, conversation) {
   if (!state || state.skeletons.length === 0 || conversation.length === 0) return { mode: 'fresh' };
   const incoming = conversation.map(skeletonOf);
-  const held = heldPrefix(state.skeletons, incoming);
+  const full = state.omitted?.length ? [...state.omitted, ...state.skeletons] : state.skeletons;
+  const held = heldPrefix(full, incoming);
 
   // The same rounds this session produced, plus what is new.
   if (startsWith(incoming, held)) {
@@ -168,7 +175,7 @@ export function planSync(state, conversation) {
   while (trailing > 0 && conversation[trailing - 1].role === 'user' && toolResultsOf(conversation[trailing - 1]).length === 0) trailing -= 1;
   if (trailing === conversation.length) return { mode: 'fresh' };
   const earlierUsers = incoming.slice(0, trailing).filter(isUserText);
-  const sessionUsers = state.skeletons.filter(isUserText);
+  const sessionUsers = full.filter(isUserText);
   if (!endsWith(sessionUsers, earlierUsers)) return { mode: 'fresh' };
   return { mode: 'turn', messages: conversation.slice(trailing) };
 }
@@ -241,14 +248,38 @@ export const freshSessionContent = (conversation, options) => buildFreshSession(
 /**
  * What a session holds once a step is done, for the next call's planSync.
  *
- * Only what the session was actually sent is recorded. Messages a fresh replay
- * left outside its cut are left out here too, so the next call replays them
- * instead of sending one new message to a session that never received them.
+ * On a fresh replay, `skeletons` holds only the turns sent whole (`heldFrom..`)
+ * and `omitted` records the skipped front prefix so subsequent rounds continue
+ * on the live session instead of looping in fresh replays. On a continuation
+ * (`previous` provided), `omitted` is preserved and only the newly sent delta
+ * plus the reply are appended to `skeletons`.
  */
-export function heldAfterStep({ conversation, responseMessage, toolCalls = [], heldFrom = 0 }) {
+export function heldAfterStep({ conversation, responseMessage, toolCalls = [], heldFrom = 0, previous = null }) {
+  const incoming = conversation.map(skeletonOf);
+  const outstanding = toolCalls.map((call) => call.id);
+  if (!previous) {
+    const omitted = heldFrom > 0 ? incoming.slice(0, heldFrom) : [];
+    return {
+      skeletons: [...incoming.slice(heldFrom), skeletonOf(responseMessage)],
+      outstanding,
+      ...(omitted.length ? { omitted } : {}),
+    };
+  }
+  const omitted = previous.omitted || [];
+  const full = omitted.length ? [...omitted, ...previous.skeletons] : previous.skeletons;
+  const held = heldPrefix(full, incoming);
+  let deltaSkeletons;
+  if (startsWith(incoming, held)) {
+    deltaSkeletons = incoming.slice(held.length);
+  } else {
+    let trailing = conversation.length;
+    while (trailing > 0 && conversation[trailing - 1].role === 'user' && toolResultsOf(conversation[trailing - 1]).length === 0) trailing -= 1;
+    deltaSkeletons = incoming.slice(trailing);
+  }
   return {
-    skeletons: [...conversation.slice(heldFrom).map(skeletonOf), skeletonOf(responseMessage)],
-    outstanding: toolCalls.map((call) => call.id),
+    skeletons: [...previous.skeletons, ...deltaSkeletons, skeletonOf(responseMessage)],
+    outstanding,
+    ...(omitted.length ? { omitted } : {}),
   };
 }
 

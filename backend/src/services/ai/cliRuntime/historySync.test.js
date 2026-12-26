@@ -179,17 +179,49 @@ describe('heldAfterStep', () => {
       .toEqual({ skeletons: [...conversation, reply].map(skeletonOf), outstanding: ['t1'] });
   });
 
-  it('leaves out the turns a cut replay never sent', () => {
+  it('records skipped front turns in omitted while skeletons keeps only what was sent', () => {
     const conversation = [user('one'), reply, user('two'), reply, user('three')];
-    expect(heldAfterStep({ conversation, responseMessage: reply, heldFrom: 3 }))
-      .toEqual({ skeletons: [...conversation.slice(3), reply].map(skeletonOf), outstanding: [] });
+    expect(heldAfterStep({ conversation, responseMessage: reply, heldFrom: 3 })).toEqual({
+      skeletons: [...conversation.slice(3), reply].map(skeletonOf),
+      outstanding: [],
+      omitted: conversation.slice(0, 3).map(skeletonOf),
+    });
   });
 
-  it('replays instead of sending one message to a session missing the start', () => {
+  it('continues on the live session across tool results and user turns after a cut replay', () => {
+    const conversation = [...Array.from({ length: 50 }, (_, i) => user(`m${i}# ${'x'.repeat(100)}`)), user('last')];
+    const { heldFrom } = buildFreshSession(conversation, { maxChars: 1_000 });
+    expect(heldFrom).toBeGreaterThan(0);
+
+    // Tool-call round after a cut replay stays in results mode and preserves omitted.
+    const step1Reply = assistantCalls('t1');
+    const sync1 = heldAfterStep({ conversation, responseMessage: step1Reply, toolCalls: [{ id: 't1' }], heldFrom });
+    const conv2 = [...conversation, step1Reply, results('t1')];
+    expect(planSync(sync1, conv2)).toEqual({
+      mode: 'results',
+      note: '',
+      results: [{ id: 't1', content: 'result t1', isError: false }],
+    });
+
+    // Follow-up user turn after tool loop completes stays in turn mode (full and text-only).
+    const sync2 = heldAfterStep({ conversation: conv2, responseMessage: reply, previous: sync1 });
+    expect(sync2.omitted).toEqual(sync1.omitted);
+    expect(sync2.skeletons).toEqual([...sync1.skeletons, skeletonOf(results('t1')), skeletonOf(reply)]);
+    expect(planSync(sync2, [...conv2, reply, user('after')])).toEqual({ mode: 'turn', messages: [user('after')] });
+
+    // Front-trimmed history from context eviction still matches cleanly.
+    expect(planSync(sync2, [...conv2.slice(5), reply, user('after')])).toEqual({ mode: 'turn', messages: [user('after')] });
+  });
+
+  it('still starts fresh if an earlier turn inside omitted is edited or rewound', () => {
     const conversation = [...Array.from({ length: 50 }, (_, i) => user(`m${i}# ${'x'.repeat(100)}`)), user('last')];
     const { heldFrom } = buildFreshSession(conversation, { maxChars: 1_000 });
     const held = heldAfterStep({ conversation, responseMessage: reply, heldFrom });
-    expect(planSync(held, [...conversation, reply, user('after')])).toEqual({ mode: 'fresh' });
+
+    const edited = [...conversation];
+    edited[0] = user('edited first message');
+    expect(planSync(held, [...edited, reply, user('after')])).toEqual({ mode: 'fresh' });
+    expect(planSync(held, [...conversation.slice(0, 5), user('rewound')])).toEqual({ mode: 'fresh' });
   });
 
   it('still takes the fast path when the session received the whole history', () => {

@@ -427,6 +427,39 @@ describe('codex helpers', () => {
     expect(spawns()).toHaveLength(2);
   });
 
+  it('keeps the running thread across tool calls, follow-up turns, and eviction after a cut fresh replay', async () => {
+    const convId = 'conv-codex-cut-replay-loop';
+    const app = adapter({ conversationId: convId });
+    const tools = [tool('get_nonce')];
+    const padding = 'p'.repeat(4_000);
+    const history = [SYSTEM];
+    for (let i = 0; i < 45; i += 1) {
+      history.push({ role: 'user', content: `turn ${i} ${padding}` }, { role: 'assistant', content: `ans ${i}` });
+    }
+    history.push({ role: 'user', content: 'CALL get_nonce' });
+
+    const step1 = await app.callStream(history, tools, null, {});
+    expect(step1.toolCalls).toHaveLength(1);
+    expect(spawns()).toHaveLength(1);
+
+    history.push(step1.responseMessage, ...app.formatToolResults([{ tool_call_id: step1.toolCalls[0].id, name: 'get_nonce', content: 'NONCE' }]));
+    const step2 = await app.callStream(history, tools, null, {});
+    expect(text(step2)).toBe('Result: NONCE');
+    expect(spawns()).toHaveLength(1);
+
+    history.push(step2.responseMessage, { role: 'user', content: 'follow up' });
+    const step3 = await app.callStream(history, tools, null, {});
+    expect(text(step3)).toBe('echo: follow up');
+    expect(spawns()).toHaveLength(1);
+
+    closeAllSessions();
+    await waitFor(() => runningAppProcesses() === 0, 10_000);
+    history.push(step3.responseMessage, { role: 'user', content: 'after evict' });
+    const step4 = await adapter({ conversationId: convId }).callStream(history, tools, null, {});
+    expect(text(step4)).toBe('echo: after evict');
+    expect(spawns()).toHaveLength(2);
+  });
+
   it('turns content blocks into Codex input', () => {
     expect(codexInput([{ type: 'text', text: 'hi' }, { type: 'image', source: { media_type: 'image/png', data: 'AAA' } }]))
       .toEqual([{ type: 'text', text: 'hi' }, { type: 'image', url: 'data:image/png;base64,AAA' }]);
