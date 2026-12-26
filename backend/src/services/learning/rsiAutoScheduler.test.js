@@ -32,16 +32,24 @@ describe('rsiAutoScheduler — zero-CLI 24h nightly auto-evolve & 6h armed-canar
     expect(res.canaryTriggered).toBe(false);
   });
 
-  it('triggers nightly auto-evolve once per 24h, cools down inside 24h, and fires again after 24h', () => {
-    const { repoRoot, vaultDir } = mkFakeEnv();
+  it('defaults nightlyAutoEvolve to disabled and writes scheduler state to vaultDir without dirtying repo artifacts', () => {
+    const { repoRoot, vaultDir, artifactsDir } = mkFakeEnv();
     const spawned = [];
     const spawnFn = (script, args) => { spawned.push({ script: path.basename(script), args }); return { pid: 4242 }; };
-
     const t0 = 1_750_000_000_000;
+
+    const rDefault = runRsiAutoMaintenance({ repoRoot, vaultDir, nowMs: t0, spawnFn, allowInTest: true });
+    expect(rDefault.evolveTriggered).toBe(false);
+    expect(rDefault.evolveReason).toBe('disabled_by_toggle');
+
+    // Opt-in in vaultDir triggers once per 24h, cools down inside 24h, and fires again after 24h
+    fs.writeFileSync(path.join(vaultDir, 'rsi-config.json'), JSON.stringify({ nightlyAutoEvolve: true, paused: false }), 'utf8');
     const r1 = runRsiAutoMaintenance({ repoRoot, vaultDir, nowMs: t0, spawnFn, allowInTest: true });
     expect(r1.evolveTriggered).toBe(true);
     expect(r1.canaryTriggered).toBe(false);
     expect(spawned).toEqual([{ script: 'evolve.mjs', args: ['--single'] }]);
+    expect(fs.existsSync(path.join(vaultDir, 'rsi-scheduler-state.json'))).toBe(true);
+    expect(fs.existsSync(path.join(artifactsDir, 'rsi-scheduler-state.json'))).toBe(false);
 
     // 12 hours later -> still in 24h cooldown
     const r2 = runRsiAutoMaintenance({ repoRoot, vaultDir, nowMs: t0 + 12 * HOUR_MS, spawnFn, allowInTest: true });

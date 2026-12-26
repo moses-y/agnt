@@ -53,7 +53,7 @@ function cacheWriteMultOf(econ, providerKey, model) {
  * GPT-5's router criticised, and it is worse when the transport spawns a
  * process.
  */
-export const NEVER_AUTO_ROUTE = new Set(['local']);
+export const NEVER_AUTO_ROUTE = new Set(['local', 'chutes', 'kimi-code']);
 
 /**
  * Credential lookup is a DB read plus (in AuthManager) a remote call, so it is
@@ -169,7 +169,11 @@ export function modelsForProvider(providerKey, limit) {
     const meta = getAllModelMetadata(providerKey);
     models = Object.keys(meta || {});
   }
-  models = models.filter((id) => typeof id === 'string' && id && !NOT_A_CHAT_MODEL.test(id));
+  models = models.filter((id) => {
+    if (typeof id !== 'string' || !id || NOT_A_CHAT_MODEL.test(id)) return false;
+    const meta = getModelMetadata(providerKey, id);
+    return meta?.deprecated !== true;
+  });
 
   const picks = new Set(models.slice(0, limit));
 
@@ -279,7 +283,7 @@ export async function collectCandidates({
         // Learned from this user's real calls (providerHealth). A cooling
         // provider is ineligible for the ROUTED picks; the composed chain
         // still carries the account's own tiers, demoted, never dropped.
-        healthy: providerHealth.isAvailable(userId, lower),
+        healthy: providerHealth.isAvailable(userId, lower) && providerHealth.isModelAvailable(userId, lower, model),
         subscription,
         // Only set on subscription seats. Metered candidates leave this
         // undefined so estimateCost falls through to the normal in/out

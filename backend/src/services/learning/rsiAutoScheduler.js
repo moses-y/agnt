@@ -63,14 +63,20 @@ export function runRsiAutoMaintenance({
   }
 
   const artifactsDir = path.join(repoRoot, 'scripts', 'rsi', 'artifacts');
-  const configPath = path.join(artifactsDir, 'rsi-config.json');
-  const statePath = path.join(artifactsDir, 'rsi-scheduler-state.json');
-  const canaryPath = path.join(artifactsDir, 'canary-state.json');
-  const lockPath = path.join(vaultDir, 'evolve.lock');
+  const runtimeDir = vaultDir || artifactsDir;
+  const configPath = fs.existsSync(path.join(runtimeDir, 'rsi-config.json'))
+    ? path.join(runtimeDir, 'rsi-config.json')
+    : path.join(artifactsDir, 'rsi-config.json');
+  const statePath = path.join(runtimeDir, 'rsi-scheduler-state.json');
+  const legacyStatePath = path.join(artifactsDir, 'rsi-scheduler-state.json');
+  const canaryPath = fs.existsSync(path.join(runtimeDir, 'canary-state.json'))
+    ? path.join(runtimeDir, 'canary-state.json')
+    : path.join(artifactsDir, 'canary-state.json');
+  const lockPath = path.join(runtimeDir, 'evolve.lock');
 
   const config = {
     paused: false,
-    nightlyAutoEvolve: true,
+    nightlyAutoEvolve: false,
     nightlyIntervalHours: DEFAULT_EVOLVE_INTERVAL_HOURS,
     canaryCheckIntervalHours: DEFAULT_CANARY_INTERVAL_HOURS,
     ...readJsonSafe(configPath, {}),
@@ -81,6 +87,7 @@ export function runRsiAutoMaintenance({
     lastCanaryCheckAtMs: 0,
     lastAutoEvolvePid: null,
     lastCanaryPid: null,
+    ...readJsonSafe(legacyStatePath, {}),
     ...readJsonSafe(statePath, {}),
   };
 

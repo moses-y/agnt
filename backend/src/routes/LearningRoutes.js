@@ -5,6 +5,7 @@ import { authenticateToken } from './Middleware.js';
 import { getLearningCoordinator } from '../services/learning/LearningCoordinator.js';
 import { spawnRsiScript } from '../services/learning/rsiAutoScheduler.js';
 import { isNonOwnerMember } from '../services/security/memberIsolation.js';
+import { promoteVerifiedPromptPatches } from '../services/learning/proposalAutoPromoter.js';
 import { execFileSync } from '../services/security/toolProcess.js';
 
 const RETIRED = (_req, res) =>
@@ -25,6 +26,16 @@ function readJsonSafe(filePath, fallback) {
   }
 }
 
+function resolveRsiRuntimeDir() {
+  return process.env.AGNT_RSI_VAULT_DIR || path.join(process.env.APPDATA || '', 'AGNT', 'rsi-vault');
+}
+
+function readRsiRuntimeJson(filename, artifactsDir, fallback) {
+  const runtimePath = path.join(resolveRsiRuntimeDir(), filename);
+  if (fs.existsSync(runtimePath)) return readJsonSafe(runtimePath, fallback);
+  return readJsonSafe(path.join(artifactsDir, filename), fallback);
+}
+
 function readRsiOverview() {
   const root = process.cwd();
   const artifacts = path.join(root, 'scripts', 'rsi', 'artifacts');
@@ -32,18 +43,18 @@ function readRsiOverview() {
   const receipts = Array.isArray(chainRaw) ? chainRaw : (chainRaw.receipts || []);
   const ore = readJsonSafe(path.join(artifacts, 'ore-dossier.json'), { available: false, clusters: [] });
   const lineage = readJsonSafe(path.join(artifacts, 'lineage.json'), { elitesByLever: {}, consecutiveFailuresByLever: {}, nodes: [] });
-  const canary = readJsonSafe(path.join(artifacts, 'canary-state.json'), { armed: false, status: 'idle', regressions: [] });
-  const schedulerState = readJsonSafe(path.join(artifacts, 'rsi-scheduler-state.json'), { lastAutoEvolveAtMs: 0, lastCanaryCheckAtMs: 0 });
+  const canary = readRsiRuntimeJson('canary-state.json', artifacts, { armed: false, status: 'idle', regressions: [] });
+  const schedulerState = readRsiRuntimeJson('rsi-scheduler-state.json', artifacts, { lastAutoEvolveAtMs: 0, lastCanaryCheckAtMs: 0 });
   const config = {
     paused: false,
-    nightlyAutoEvolve: true,
+    nightlyAutoEvolve: false,
     nightlyIntervalHours: 24,
     canaryCheckIntervalHours: 6,
     landingMode: 'supervised',
     proposerRunner: 'claude',
     adversaryRunner: 'codex',
     nightlyCron: '0 3 * * *',
-    ...readJsonSafe(path.join(artifacts, 'rsi-config.json'), {}),
+    ...readRsiRuntimeJson('rsi-config.json', artifacts, {}),
   };
 
   const graveyardPath = path.join(artifacts, 'graveyard.jsonl');
@@ -147,11 +158,12 @@ export function createLearningRoutes(getCoordinator = getLearningCoordinator) {
   }));
   router.get('/rsi-overview', requireRsiOwner, handle(async () => ({ rsi: readRsiOverview() })));
   router.post('/rsi/config', requireRsiOwner, handle(async (_s, req) => {
-    const configPath = path.resolve(process.cwd(), 'scripts/rsi/artifacts/rsi-config.json');
-    const cur = readJsonSafe(configPath, {
+    const artifacts = path.resolve(process.cwd(), 'scripts/rsi/artifacts');
+    const configPath = path.join(resolveRsiRuntimeDir(), 'rsi-config.json');
+    const cur = readRsiRuntimeJson('rsi-config.json', artifacts, {
       schemaVersion: 1,
       paused: false,
-      nightlyAutoEvolve: true,
+      nightlyAutoEvolve: false,
       nightlyIntervalHours: 24,
       canaryCheckIntervalHours: 6,
       landingMode: 'supervised',
@@ -212,6 +224,9 @@ export function createLearningRoutes(getCoordinator = getLearningCoordinator) {
   router.get('/proposals', handle(async () => ({ proposals: [] })));
   router.post('/proposals', RETIRED);
   router.post('/proposals/run', RETIRED);
+  router.post('/proposals/auto-promote', requireRsiOwner, handle(async (s, r) => (
+    promoteVerifiedPromptPatches(s, r.user.userId, { dryRun: Boolean(r.body?.dryRun) })
+  )));
   router.post('/proposals/:id/verify', RETIRED);
   router.post('/proposals/:id/promote', RETIRED);
   router.post('/proposals/:id/revert', RETIRED);

@@ -251,6 +251,99 @@ const RetentionService = {
   },
 
   /**
+   * Bounded, resumable TTL pruning for high-volume operational tables
+   * (workflow_executions, agent_tool_executions, and oversized legacy
+   * conversation_logs payloads). Runs in small batches so SQLITE_BUSY never
+   * starves live traffic.
+   */
+  async pruneExecutionHistory({
+    workflowDays = 30,
+    toolDays = 30,
+    conversationCompactDays = 90,
+    minConversationBytes = 65536,
+    batchSize = DEFAULTS.batchSize,
+    maxBatches = 20,
+    dryRun = false,
+    shouldStop = () => false,
+  } = {}) {
+    const startedAt = Date.now();
+    const report = {
+      dryRun: Boolean(dryRun),
+      workflowExecutionsDeleted: 0,
+      toolExecutionsDeleted: 0,
+      conversationLogsCompacted: 0,
+      durationMs: 0,
+    };
+
+    const wfCutoff = new Date(Date.now() - Math.max(1, workflowDays) * 86400_000).toISOString();
+    const toolCutoff = new Date(Date.now() - Math.max(1, toolDays) * 86400_000).toISOString();
+    const convCutoff = new Date(Date.now() - Math.max(7, conversationCompactDays) * 86400_000).toISOString();
+    const limit = Math.max(1, Math.min(2000, Number(batchSize) || DEFAULTS.batchSize));
+    const cap = Math.max(1, Math.min(200, Number(maxBatches) || 20));
+
+    for (let i = 0; i < cap && !shouldStop(); i++) {
+      const rows = await dbAll(
+        `SELECT id FROM workflow_executions WHERE start_time < ? AND status NOT IN ('running','listening','started') LIMIT ?`,
+        [wfCutoff, limit]
+      ).catch(() => []);
+      if (rows.length === 0) break;
+      if (dryRun) {
+        report.workflowExecutionsDeleted += rows.length;
+        break;
+      }
+      const ph = rows.map(() => '?').join(',');
+      const ids = rows.map((r) => r.id);
+      await dbRunWithRetry(() => dbRun(`DELETE FROM node_executions WHERE execution_id IN (${ph})`, ids));
+      await dbRunWithRetry(() => dbRun(`DELETE FROM workflow_executions WHERE id IN (${ph})`, ids));
+      report.workflowExecutionsDeleted += rows.length;
+      if (rows.length < limit) break;
+    }
+
+    for (let i = 0; i < cap && !shouldStop(); i++) {
+      const rows = await dbAll(
+        `SELECT id FROM agent_tool_executions WHERE start_time < ? AND status NOT IN ('started','running') LIMIT ?`,
+        [toolCutoff, limit]
+      ).catch(() => []);
+      if (rows.length === 0) break;
+      if (dryRun) {
+        report.toolExecutionsDeleted += rows.length;
+        break;
+      }
+      const ph = rows.map(() => '?').join(',');
+      await dbRunWithRetry(() => dbRun(`DELETE FROM agent_tool_executions WHERE id IN (${ph})`, rows.map((r) => r.id)));
+      report.toolExecutionsDeleted += rows.length;
+      if (rows.length < limit) break;
+    }
+
+    for (let i = 0; i < Math.min(cap, 10) && !shouldStop(); i++) {
+      const rows = await dbAll(
+        `SELECT id, full_history, tool_calls FROM conversation_logs
+         WHERE updated_at < ?
+           AND (length(COALESCE(full_history,'')) + length(COALESCE(tool_calls,''))) >= ?
+           AND COALESCE(full_history, '') NOT LIKE ?
+         LIMIT ?`,
+        [convCutoff, minConversationBytes, `{"${COMPACT_KEY}"%`, Math.min(limit, 100)]
+      ).catch(() => []);
+      if (rows.length === 0) break;
+      if (dryRun) {
+        report.conversationLogsCompacted += rows.length;
+        break;
+      }
+      for (const r of rows) {
+        const marker = JSON.stringify({ [COMPACT_KEY]: 1, at: new Date().toISOString() });
+        await dbRunWithRetry(() =>
+          dbRun('UPDATE conversation_logs SET full_history = ?, tool_calls = NULL WHERE id = ?', [marker, r.id])
+        );
+        report.conversationLogsCompacted++;
+      }
+      if (rows.length < Math.min(limit, 100)) break;
+    }
+
+    report.durationMs = Date.now() - startedAt;
+    return report;
+  },
+
+  /**
    * Return freed pages to the OS. No-op unless the database was created with
    * auto_vacuum=INCREMENTAL (see database/index.js) — on older files the pages
    * stay in the freelist and are reused instead.

@@ -3,6 +3,14 @@
 # See .githooks/README.md ("pre-commit").
 ROOT="$(git rev-parse --show-toplevel)"
 
+if [ -f "$ROOT/scripts/worktree.mjs" ]; then
+  if ! node "$ROOT/scripts/worktree.mjs" check --staged; then
+    echo ""
+    echo "pre-commit: staged file(s) overlap with uncommitted edits in another active worktree."
+    exit 1
+  fi
+fi
+
 STAGED_BE="$(git diff --cached --name-only --diff-filter=ACMRD -- 'backend/server.js' 'backend/src/*')"
 STAGED_FE="$(git diff --cached --name-only --diff-filter=ACMRD -- 'frontend/src/*')"
 

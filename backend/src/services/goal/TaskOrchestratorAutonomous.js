@@ -335,7 +335,7 @@ export const taskOrchestratorAutonomousMethods = {
           phase: 'replanning',
         });
 
-        const replannedTasks = await raceWithAbort(
+        let replannedTasks = await raceWithAbort(
           this._replanFailedTasks(goalId, evaluation, userId, provider, model, {
             bestScore,
             bestIteration,
@@ -345,36 +345,70 @@ export const taskOrchestratorAutonomousMethods = {
           }),
           this._getGoalSignal(goalId)
         );
+
+        // Guard: break identical re-plans on the first repeat by forcing one
+        // strategy-mutation pass, or halt immediately with a concrete blocker.
+        const hashPlan = (list) => JSON.stringify((Array.isArray(list) ? list : []).map((t) => t.title + t.description).sort());
+        let replanHash = hashPlan(replannedTasks);
+        if (replannedTasks?.blocked) {
+          const blocker = replannedTasks.blocker || evaluation.feedback || 'Blocked on external dependency.';
+          console.error(`[AGI Loop] Re-plan reported concrete blocker for goal ${goalId}: ${blocker}`);
+          await GoalModel.updateLoopStatus(goalId, 'stuck');
+          await GoalModel.updateStatus(goalId, 'needs_review');
+          broadcastToUser(userId, RealtimeEvents.GOAL_LOOP_ERROR, { goalId, iteration, error: `Blocked: ${blocker}` });
+          if (conversationId) {
+            this._sendGoalFailureToChat(goalId, conversationId, 'stuck', `Goal paused — blocker: ${blocker}`, evaluation).catch(() => {});
+          }
+          this.runningGoals.delete(goalId);
+          return { goalId, status: 'stuck', iteration, reason: 'identical_replan', blocker };
+        }
+        if (replanHash === lastReplanHash) {
+          identicalReplanCount++;
+          console.warn(`[AGI Loop] Identical re-plan on iteration ${iteration} for goal ${goalId} — forcing strategy mutation`);
+          const mutated = await raceWithAbort(
+            this._replanFailedTasks(goalId, evaluation, userId, provider, model, {
+              bestScore,
+              bestIteration,
+              isImprovement: false,
+              bestTaskSnapshot,
+              currentIteration: iteration,
+              forceMutation: true,
+              previousPlan: replannedTasks,
+            }),
+            this._getGoalSignal(goalId)
+          );
+          const mutatedHash = hashPlan(mutated);
+          if (mutated?.blocked || mutatedHash === lastReplanHash) {
+            const blocker = mutated?.blocker || evaluation.feedback || 'Re-planner could not produce a different strategy after forced mutation.';
+            console.error(`[AGI Loop] Strategy mutation did not break identical re-plan for goal ${goalId} — escalating`);
+            await GoalModel.updateLoopStatus(goalId, 'stuck');
+            await GoalModel.updateStatus(goalId, 'needs_review');
+            broadcastToUser(userId, RealtimeEvents.GOAL_LOOP_ERROR, {
+              goalId,
+              iteration,
+              error: `Escalated after identical re-plan: ${blocker}`,
+            });
+            if (conversationId) {
+              this._sendGoalFailureToChat(goalId, conversationId, 'stuck', `Goal paused after identical re-plan — blocker: ${blocker}`, evaluation).catch(() => {});
+            }
+            this.runningGoals.delete(goalId);
+            return { goalId, status: 'stuck', iteration, reason: 'identical_replan', blocker };
+          }
+          replannedTasks = mutated;
+          replanHash = mutatedHash;
+          identicalReplanCount = 0;
+          lastReplanHash = replanHash;
+        } else {
+          identicalReplanCount = 0;
+          lastReplanHash = replanHash;
+        }
+
         if (iterationRecordId !== null) {
           try {
             await GoalIterationModel.setReplannedTasks(iterationRecordId, replannedTasks);
           } catch (recordError) {
             console.error(`[AGI Loop] Failed to attach re-plan to iteration ${iteration} of goal ${goalId}:`, recordError);
           }
-        }
-
-        // Guard: detect identical re-plans
-        const replanHash = JSON.stringify(replannedTasks.map((t) => t.title + t.description).sort());
-        if (replanHash === lastReplanHash) {
-          identicalReplanCount++;
-          if (identicalReplanCount >= 3) {
-            console.error(`[AGI Loop] Identical re-plan detected 3x for goal ${goalId} — stopping`);
-            await GoalModel.updateLoopStatus(goalId, 'stuck');
-            await GoalModel.updateStatus(goalId, 'needs_review');
-            broadcastToUser(userId, RealtimeEvents.GOAL_LOOP_ERROR, {
-              goalId,
-              iteration,
-              error: 'Identical re-plan detected 3 times — stopping to prevent infinite loop',
-            });
-            if (conversationId) {
-              this._sendGoalFailureToChat(goalId, conversationId, 'stuck', 'Goal got stuck — identical replans detected 3 times.', evaluation).catch(() => {});
-            }
-            this.runningGoals.delete(goalId);
-            return { goalId, status: 'stuck', iteration, reason: 'identical_replan' };
-          }
-        } else {
-          identicalReplanCount = 0;
-          lastReplanHash = replanHash;
         }
 
         broadcastToUser(userId, RealtimeEvents.GOAL_ITERATION_END, {
@@ -466,7 +500,14 @@ export const taskOrchestratorAutonomousMethods = {
     }
 
     // Use LLM to generate improved task descriptions
-    const { bestScore = 0, bestIteration = 0, isImprovement = true, currentIteration = 0 } = loopContext;
+    const {
+      bestScore = 0,
+      bestIteration = 0,
+      isImprovement = true,
+      currentIteration = 0,
+      forceMutation = false,
+      previousPlan = null,
+    } = loopContext;
 
     // Get iteration history from world state for context
     const iterationHistory = worldState?.iterationHistory || [];
@@ -476,11 +517,19 @@ export const taskOrchestratorAutonomousMethods = {
         ).join('\n')}`
       : '';
 
+    const mutationGuidance = forceMutation
+      ? `\n⚠️ FORCED STRATEGY MUTATION: Your previous re-plan repeated the EXACT same task descriptions (${Array.isArray(previousPlan) ? previousPlan.map((t) => t.title).join(', ') : 'same tasks'}).
+You MUST either:
+1. Change the execution strategy, toolset, data source, or task decomposition materially so it is NOT the same plan, OR
+2. If progress is blocked by a missing credential, unavailable model/tool, or external dependency, respond ONLY with JSON object:
+   { "blocked": true, "blocker": "<one concrete, actionable blocker>" }`
+      : '';
+
     const approachGuidance = !isImprovement
       ? `\n⚠️ CRITICAL: The previous iteration scored ${evaluation.scores?.overall || 0}% which is WORSE than the best score of ${bestScore}% (iteration #${bestIteration}).
 The previous approach did NOT work. You MUST try a fundamentally DIFFERENT strategy.
-Do NOT repeat or slightly vary the same approach. Think about what went wrong and try something new.`
-      : '';
+Do NOT repeat or slightly vary the same approach. Think about what went wrong and try something new.${mutationGuidance}`
+      : mutationGuidance;
 
     const prompt = `You are re-planning failed tasks for an autonomous goal execution system.
 This is iteration #${currentIteration}. Best score so far: ${bestScore}% (iteration #${bestIteration}).
@@ -557,7 +606,14 @@ Rules:
           .trim();
       }
 
-      const updatedTasks = JSON.parse(cleanedResult);
+      const parsed = JSON.parse(cleanedResult);
+      if (parsed && !Array.isArray(parsed) && parsed.blocked === true) {
+        return {
+          blocked: true,
+          blocker: String(parsed.blocker || 'External blocker reported by re-planner').trim().slice(0, 500),
+        };
+      }
+      const updatedTasks = parsed;
       if (!Array.isArray(updatedTasks)) throw new Error('Re-plan is not a JSON array');
 
       // Apply updates and reset tasks to pending. Only updates that name a

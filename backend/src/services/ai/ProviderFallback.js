@@ -305,8 +305,8 @@ export function buildProviderChain({ provider, model, fallbackEnabled, fallbackP
   return chain;
 }
 
-// "the 'x' model is not supported", "the model `x` does not exist", "model x is not available".
-const MODEL_UNAVAILABLE_WORDING = /\bmodel(?:\s+[`'"]?[\w.:/-]+[`'"]?)?\s+(?:is not supported|is not available|does not exist)\b/;
+// "the 'x' model is not supported", "the model `x` does not exist", "model x is not available", "the model `x` has been deprecated".
+const MODEL_UNAVAILABLE_WORDING = /\bmodel(?:\s+[`'"]?[\w.:/-]+[`'"]?)?\s+(?:is not supported|is not available|does not exist|has been deprecated|is deprecated|no longer supported|has been retired)\b/;
 
 /**
  * Classify a failed adapter result / error into a coarse reason so callers can
@@ -547,9 +547,15 @@ export async function runWithFallback({ chain, runOne, shouldStop, onFallback, v
 
     if (health && !stopped) {
       try {
-        if (transportFailed && result.retryAfterMs) health.recordFailure(tier.provider, reason, { retryAfterMs: result.retryAfterMs });
-        else if (transportFailed) health.recordFailure(tier.provider, reason);
-        else health.recordSuccess(tier.provider);
+        if (transportFailed && reason === 'model_unavailable' && typeof health.recordModelUnavailable === 'function') {
+          health.recordModelUnavailable(tier.provider, tier.model);
+        } else if (transportFailed && result.retryAfterMs) {
+          health.recordFailure(tier.provider, reason, { retryAfterMs: result.retryAfterMs });
+        } else if (transportFailed) {
+          health.recordFailure(tier.provider, reason);
+        } else {
+          health.recordSuccess(tier.provider, tier.model);
+        }
       } catch {
         /* health bookkeeping must never break the loop */
       }

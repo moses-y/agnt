@@ -314,6 +314,90 @@ export function sweepOrphans(repoRoot, { dry = false } = {}) {
   return { orphans, removed };
 }
 
+/**
+ * Relative posix paths with uncommitted edits (tracked or untracked, excluding
+ * junction/link noise) inside a single worktree.
+ */
+function cleanGitEnv() {
+  const env = { ...process.env };
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+    delete env[k];
+  }
+  return env;
+}
+
+export function getWorktreeDirtyFiles(worktreePath) {
+  if (!worktreePath || !fs.existsSync(worktreePath)) return [];
+  let raw = '';
+  try {
+    // Do not call .trim(): porcelain lines start with a two-column status prefix
+    // (" M path") whose leading space is significant. Strip inherited GIT_* hook
+    // env vars so sibling worktrees are inspected against their own index.
+    raw = execFileSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+      cwd: worktreePath,
+      env: cleanGitEnv(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch {
+    return [];
+  }
+  const files = new Set();
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line || line.length < 4) continue;
+    let rel = line.slice(3).trim();
+    const renameIdx = rel.lastIndexOf(' -> ');
+    if (renameIdx !== -1) rel = rel.slice(renameIdx + 4).trim();
+    rel = rel.replace(/^"|"$/g, '').replace(/\\/g, '/');
+    if (!rel || isLinkNoise(rel)) continue;
+    files.add(rel);
+  }
+  return [...files].sort();
+}
+
+/**
+ * Detect files edited concurrently across active worktrees (single-writer lock).
+ * When `targetFiles` is supplied (e.g. staged files in a pre-commit hook or
+ * `--files` on worktree creation), returns conflicts against all OTHER active
+ * worktrees. Otherwise returns every file dirty in 2+ active worktrees.
+ */
+export function findWorktreeFileOverlaps(repoRoot, { targetFiles = null, excludePath = null } = {}) {
+  const worktrees = listWorktrees(repoRoot);
+  const byFile = new Map();
+
+  for (const wt of worktrees) {
+    if (excludePath && samePath(wt.path, excludePath)) continue;
+    const dirty = getWorktreeDirtyFiles(wt.path);
+    for (const file of dirty) {
+      if (!byFile.has(file)) byFile.set(file, []);
+      byFile.get(file).push({ path: wt.path, branch: wt.branch ?? '(detached)' });
+    }
+  }
+
+  const overlaps = [];
+  if (Array.isArray(targetFiles)) {
+    const uniqueTargets = [...new Set(targetFiles.map((f) => String(f || '').replace(/\\/g, '/').trim()).filter(Boolean))];
+    for (const file of uniqueTargets) {
+      const owners = byFile.get(file);
+      if (owners && owners.length > 0) overlaps.push({ file, worktrees: owners });
+    }
+  } else {
+    for (const [file, owners] of byFile.entries()) {
+      if (owners.length > 1) overlaps.push({ file, worktrees: owners });
+    }
+  }
+  return overlaps.sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function getStagedFiles(cwd) {
+  try {
+    const raw = git(cwd, ['diff', '--cached', '--name-only', '--diff-filter=ACMRD']);
+    return raw.split('\n').map((s) => s.trim().replace(/\\/g, '/')).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /* ─────────────────────────── CLI ─────────────────────────── */
 
 function flag(args, name) {
@@ -329,9 +413,49 @@ function main(argv) {
   switch (cmd) {
     case 'create': {
       const slug = rest[0];
-      if (!slug) throw new Error('usage: create <slug> [--branch <name>] [--from <ref>]');
+      if (!slug) throw new Error('usage: create <slug> [--branch <name>] [--from <ref>] [--files a,b] [--force]');
+      const filesArg = flag(rest, '--files');
+      const force = rest.includes('--force');
+      if (filesArg) {
+        const requested = filesArg.split(',').map((s) => s.trim()).filter(Boolean);
+        const overlaps = findWorktreeFileOverlaps(root, { targetFiles: requested });
+        if (overlaps.length > 0 && !force) {
+          const detail = overlaps.map((o) => `  ${o.file} -> ${o.worktrees.map((w) => `${rel(w.path)} [${w.branch}]`).join(', ')}`).join('\n');
+          throw new Error(`file-lock conflict with active worktree(s) (pass --force to override):\n${detail}`);
+        }
+      }
       const r = createWorktree(root, slug, { branch: flag(rest, '--branch') ?? `fix/${slug}`, from: flag(rest, '--from') ?? 'main' });
       console.log(`created ${rel(r.path)} on ${r.branch}` + (r.linked.length ? ` (linked: ${r.linked.join(', ')})` : ''));
+      const activeOverlaps = findWorktreeFileOverlaps(root);
+      if (activeOverlaps.length > 0) {
+        console.warn(`warning: ${activeOverlaps.length} file(s) currently modified in multiple worktrees (run "npm run wt -- check")`);
+      }
+      return;
+    }
+    case 'check': {
+      const staged = rest.includes('--staged');
+      const allow = process.env.AGNT_ALLOW_WORKTREE_OVERLAP === '1';
+      let overlaps;
+      if (staged) {
+        const cwd = process.cwd();
+        const top = git(cwd, ['rev-parse', '--show-toplevel']);
+        const stagedFiles = getStagedFiles(top);
+        overlaps = findWorktreeFileOverlaps(root, { targetFiles: stagedFiles, excludePath: top });
+      } else {
+        overlaps = findWorktreeFileOverlaps(root);
+      }
+      if (overlaps.length === 0) {
+        if (!staged) console.log('check: no overlapping dirty files across active worktrees');
+        return;
+      }
+      for (const o of overlaps) {
+        const where = o.worktrees.map((w) => `${rel(w.path)} [${w.branch}]`).join(', ');
+        console.error(`overlap: ${o.file} is also modified in ${where}`);
+      }
+      if (!allow) {
+        console.error('Set AGNT_ALLOW_WORKTREE_OVERLAP=1 to override intentionally.');
+        process.exitCode = 1;
+      }
       return;
     }
     case 'remove': {
@@ -356,7 +480,7 @@ function main(argv) {
       return;
     }
     default:
-      console.error('usage: worktree.mjs <create|remove|sweep|list> ...');
+      console.error('usage: worktree.mjs <create|remove|sweep|list|check> ...');
       process.exitCode = 2;
   }
 }

@@ -9,6 +9,16 @@ vi.mock('./diskUsage.js', () => ({
   cleanupStaleTempFiles: vi.fn().mockResolvedValue({ status: 'complete', filesRemoved: 0, bytesFreed: 0, byCategory: {} }),
   volumeSpaceStats: vi.fn().mockResolvedValue({ totalBytes: 20e9, freeBytes: 10e9, availableBytes: 10e9, usedBytes: 10e9, usedPct: 50, warningLevel: 'ok' }),
 }));
+vi.mock('./RetentionService.js', () => ({
+  default: {
+    pruneExecutionHistory: vi.fn().mockResolvedValue({ dryRun: false, workflowExecutionsDeleted: 0, toolExecutionsDeleted: 0, conversationLogsCompacted: 0, durationMs: 1 }),
+  },
+}));
+vi.mock('../../models/AgentMemoryModel.js', () => ({
+  default: {
+    pruneUnusedStaleMemories: vi.fn().mockResolvedValue({ dryRun: false, deletedStale: 0, deletedOverCap: 0, deletedTotal: 0 }),
+  },
+}));
 
 const { isDataDirOwner } = await import('../../models/database/dataDirOwnership.js');
 const { compactSavedChatSearchIndex } = await import('./savedChatSearchCompaction.js');

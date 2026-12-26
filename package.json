@@ -28,6 +28,7 @@
     "eol:check": "node scripts/normalize-eol.mjs --check",
     "test:e2e": "playwright test",
     "dev": "node backend/server.js",
+    "dev:isolated": "node scripts/dev-isolated.mjs",
     "logs": "node backend/scripts/logs.js",
     "generate-icons": "node scripts/generate-icons.js",
     "prebuild": "npm run generate-icons",

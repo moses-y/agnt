@@ -23,6 +23,8 @@ import { isDataDirOwner } from '../../models/database/dataDirOwnership.js';
 import { compactSavedChatSearchIndex } from './savedChatSearchCompaction.js';
 import { reclaimFreePages, databaseSpaceStats } from './freePages.js';
 import { cleanupStaleTempFiles, volumeSpaceStats } from './diskUsage.js';
+import RetentionService from './RetentionService.js';
+import AgentMemoryModel from '../../models/AgentMemoryModel.js';
 
 const START_DELAY_MS = 2 * 60 * 1000;
 const INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -67,6 +69,32 @@ export async function runStorageMaintenance({ shouldStop = () => stopRequested }
     report.status = 'partial';
     report.savedChatSearch = { status: 'failed', error: err.message };
     console.warn('[StorageMaintenance] saved-chat search compaction failed (will retry next start):', err.message);
+  }
+
+  try {
+    report.executionRetention = await RetentionService.pruneExecutionHistory({ shouldStop });
+    const { workflowExecutionsDeleted, toolExecutionsDeleted, conversationLogsCompacted } = report.executionRetention;
+    if (workflowExecutionsDeleted + toolExecutionsDeleted + conversationLogsCompacted > 0) {
+      console.log(
+        `[StorageMaintenance] retention pruned ${workflowExecutionsDeleted} workflow run(s), ` +
+        `${toolExecutionsDeleted} tool run(s), compacted ${conversationLogsCompacted} conversation log(s)`
+      );
+    }
+  } catch (err) {
+    report.status = 'partial';
+    report.executionRetention = { status: 'failed', error: err.message };
+    console.warn('[StorageMaintenance] execution retention failed (will retry next pass):', err.message);
+  }
+
+  try {
+    report.memoryPruning = await AgentMemoryModel.pruneUnusedStaleMemories({ shouldStop });
+    if (report.memoryPruning.deletedTotal > 0) {
+      console.log(`[StorageMaintenance] pruned ${report.memoryPruning.deletedTotal} unused stale agent_memory row(s)`);
+    }
+  } catch (err) {
+    report.status = 'partial';
+    report.memoryPruning = { status: 'failed', error: err.message };
+    console.warn('[StorageMaintenance] memory pruning failed (will retry next pass):', err.message);
   }
 
   // After the compaction, so the pages it freed are returned in the same pass.

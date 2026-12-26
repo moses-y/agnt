@@ -2,7 +2,7 @@ import db from './database/index.js';
 import { sanitizeFtsQuery } from '../utils/shared/ftsQuery.js';
 import { lessonIdentity } from '../utils/shared/memoryLesson.js';
 import generateUUID from '../utils/generateUUID.js';
-import { memoryShape, isAutoExtractedMemoryType } from '../utils/shared/memoryShape.js';
+import { memoryShape, isAutoExtractedMemoryType, AUTO_EXTRACTED_MEMORY_TYPES } from '../utils/shared/memoryShape.js';
 import {
   contentTokens,
   isNearDuplicate,
@@ -535,6 +535,88 @@ class AgentMemoryModel {
         else resolve(row?.count || 0);
       });
     });
+  }
+
+  /**
+   * Decay and evict never-accessed auto-extracted memories (access_count = 0)
+   * older than `maxAgeDays` or exceeding `maxUnusedRows` oldest-first.
+   * Preserves user-set memories, corrections, preferences, and saved lessons.
+   */
+  static async pruneUnusedStaleMemories({
+    maxAgeDays = 30,
+    maxUnusedRows = 5000,
+    batchSize = 500,
+    maxBatches = 20,
+    dryRun = false,
+    shouldStop = () => false,
+  } = {}) {
+    const types = [...AUTO_EXTRACTED_MEMORY_TYPES];
+    const typePh = types.map(() => '?').join(',');
+    const cutoff = new Date(Date.now() - Math.max(1, maxAgeDays) * 86400_000).toISOString();
+    const limit = Math.max(1, Math.min(2000, Number(batchSize) || 500));
+    const cap = Math.max(1, Math.min(200, Number(maxBatches) || 20));
+    const dbAll = (sql, params = []) => new Promise((res, rej) => db.all(sql, params, (e, r) => (e ? rej(e) : res(r || []))));
+    const dbGet = (sql, params = []) => new Promise((res, rej) => db.get(sql, params, (e, r) => (e ? rej(e) : res(r || null))));
+    const dbRun = (sql, params = []) => new Promise((res, rej) => db.run(sql, params, function (e) { e ? rej(e) : res(this); }));
+
+    let deletedStale = 0;
+    let deletedOverCap = 0;
+
+    for (let i = 0; i < cap && !shouldStop(); i++) {
+      const rows = await dbAll(
+        `SELECT id FROM agent_memory
+         WHERE COALESCE(access_count, 0) = 0
+           AND memory_type IN (${typePh})
+           AND id NOT LIKE 'lesson-%'
+           AND COALESCE(last_seen_at, updated_at, created_at) < ?
+         ORDER BY COALESCE(last_seen_at, updated_at, created_at) ASC
+         LIMIT ?`,
+        [...types, cutoff, limit]
+      );
+      if (rows.length === 0) break;
+      if (dryRun) {
+        deletedStale += rows.length;
+        break;
+      }
+      const ph = rows.map(() => '?').join(',');
+      await dbRun(`DELETE FROM agent_memory WHERE id IN (${ph})`, rows.map((r) => r.id));
+      deletedStale += rows.length;
+      if (rows.length < limit) break;
+    }
+
+    if (!shouldStop() && Number.isFinite(maxUnusedRows) && maxUnusedRows >= 0) {
+      const countRow = await dbGet(
+        `SELECT COUNT(*) AS n FROM agent_memory
+         WHERE COALESCE(access_count, 0) = 0
+           AND memory_type IN (${typePh})
+           AND id NOT LIKE 'lesson-%'`,
+        types
+      );
+      let excess = Math.max(0, (countRow?.n || 0) - maxUnusedRows);
+      for (let i = 0; i < cap && excess > 0 && !shouldStop(); i++) {
+        const take = Math.min(limit, excess);
+        const rows = await dbAll(
+          `SELECT id FROM agent_memory
+           WHERE COALESCE(access_count, 0) = 0
+             AND memory_type IN (${typePh})
+             AND id NOT LIKE 'lesson-%'
+           ORDER BY COALESCE(last_seen_at, updated_at, created_at) ASC
+           LIMIT ?`,
+          [...types, take]
+        );
+        if (rows.length === 0) break;
+        if (dryRun) {
+          deletedOverCap += rows.length;
+          break;
+        }
+        const ph = rows.map(() => '?').join(',');
+        await dbRun(`DELETE FROM agent_memory WHERE id IN (${ph})`, rows.map((r) => r.id));
+        deletedOverCap += rows.length;
+        excess -= rows.length;
+      }
+    }
+
+    return { dryRun: Boolean(dryRun), deletedStale, deletedOverCap, deletedTotal: deletedStale + deletedOverCap };
   }
 }
 

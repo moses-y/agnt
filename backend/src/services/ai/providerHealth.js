@@ -38,8 +38,15 @@ export const MAX_TRACKED = 500;
 /** Longest cooldown a provider-reported reset time may set. */
 export const MAX_REPORTED_COOLDOWN_MS = 24 * 60 * 60_000;
 
+/** Cooldown for a model that returned 404/deprecated/unsupported. */
+export const MODEL_UNAVAILABLE_COOLDOWN_MS = 24 * 60 * 60_000;
+
 function keyOf(userId, provider) {
   return `${userId || '*'}::${String(provider || '').trim().toLowerCase()}`;
+}
+
+function modelKeyOf(userId, provider, model) {
+  return `${userId || '*'}::${String(provider || '').trim().toLowerCase()}::${String(model || '').trim().toLowerCase()}`;
 }
 
 /**
@@ -48,6 +55,7 @@ function keyOf(userId, provider) {
  */
 export function createProviderHealth({ now = Date.now, maxTracked = MAX_TRACKED } = {}) {
   const entries = new Map(); // key → { failures, reason, openUntil, lastFailureAt }
+  const unavailableModels = new Map(); // modelKey → { failures, reason, openUntil, lastFailureAt }
 
   /**
    * @param {{ retryAfterMs?: number }} [options] when the provider said how long
@@ -72,8 +80,22 @@ export function createProviderHealth({ now = Date.now, maxTracked = MAX_TRACKED 
     return entry;
   }
 
-  function recordSuccess(userId, provider) {
+  function recordModelUnavailable(userId, provider, model, { cooldownMs = MODEL_UNAVAILABLE_COOLDOWN_MS } = {}) {
+    if (!provider || !model) return null;
+    const key = modelKeyOf(userId, provider, model);
+    const previous = unavailableModels.get(key);
+    const failures = (previous?.failures || 0) + 1;
+    const at = now();
+    const entry = { failures, reason: 'model_unavailable', openUntil: at + Math.max(60_000, cooldownMs), lastFailureAt: at };
+    unavailableModels.delete(key);
+    unavailableModels.set(key, entry);
+    while (unavailableModels.size > maxTracked) unavailableModels.delete(unavailableModels.keys().next().value);
+    return entry;
+  }
+
+  function recordSuccess(userId, provider, model = null) {
     if (provider) entries.delete(keyOf(userId, provider));
+    if (provider && model) unavailableModels.delete(modelKeyOf(userId, provider, model));
   }
 
   /** @returns {{state:'healthy'}|{state:'cooling'|'trial', reason:string, failures:number, until:number}} */
@@ -84,17 +106,32 @@ export function createProviderHealth({ now = Date.now, maxTracked = MAX_TRACKED 
     return { state, reason: entry.reason, failures: entry.failures, until: entry.openUntil };
   }
 
+  function modelStatus(userId, provider, model) {
+    if (!provider || !model) return { state: 'healthy' };
+    const entry = unavailableModels.get(modelKeyOf(userId, provider, model));
+    if (!entry) return { state: 'healthy' };
+    const state = now() < entry.openUntil ? 'cooling' : 'trial';
+    return { state, reason: entry.reason, failures: entry.failures, until: entry.openUntil };
+  }
+
   function isAvailable(userId, provider) {
     return status(userId, provider).state !== 'cooling';
+  }
+
+  function isModelAvailable(userId, provider, model) {
+    return modelStatus(userId, provider, model).state !== 'cooling';
   }
 
   /** The per-call view runWithFallback and the router consume. */
   function forUser(userId) {
     return {
       recordFailure: (provider, reason, options) => recordFailure(userId, provider, reason, options),
-      recordSuccess: (provider) => recordSuccess(userId, provider),
+      recordModelUnavailable: (provider, model, options) => recordModelUnavailable(userId, provider, model, options),
+      recordSuccess: (provider, model) => recordSuccess(userId, provider, model),
       isAvailable: (provider) => isAvailable(userId, provider),
+      isModelAvailable: (provider, model) => isModelAvailable(userId, provider, model),
       status: (provider) => status(userId, provider),
+      modelStatus: (provider, model) => modelStatus(userId, provider, model),
     };
   }
 
@@ -105,9 +142,21 @@ export function createProviderHealth({ now = Date.now, maxTracked = MAX_TRACKED 
 
   function reset() {
     entries.clear();
+    unavailableModels.clear();
   }
 
-  return { recordFailure, recordSuccess, status, isAvailable, forUser, snapshot, reset };
+  return {
+    recordFailure,
+    recordModelUnavailable,
+    recordSuccess,
+    status,
+    modelStatus,
+    isAvailable,
+    isModelAvailable,
+    forUser,
+    snapshot,
+    reset,
+  };
 }
 
 /** The process-wide tracker. Tests build their own with createProviderHealth. */
