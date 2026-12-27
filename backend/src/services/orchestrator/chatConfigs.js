@@ -160,6 +160,20 @@ async function loadFrozenMemorySection(context) {
 // silently re-read a changed directory listing mid-conversation would rewrite
 // every cached message after it — measured at roughly $1.89 on a 178k-token
 // conversation, i.e. hundreds of times what the section itself costs.
+async function loadFrozenProfileSection(context) {
+  if (context._frozenProfileSection !== undefined) return context._frozenProfileSection;
+  context._frozenProfileSection = '';
+  if (context.memoryInSystemPrompt !== false && context.userId) {
+    try {
+      const UserProfileMemoryModel = (await import('../../models/UserProfileMemoryModel.js')).default;
+      context._frozenProfileSection = await UserProfileMemoryModel.buildPromptSection(context.userId);
+    } catch (error) {
+      console.warn('[chatConfigs] User profile unavailable:', error.message);
+    }
+  }
+  return context._frozenProfileSection;
+}
+
 async function loadFrozenWorkspaceSection(context) {
   if (context._frozenWorkspaceSection !== undefined) return context._frozenWorkspaceSection;
   let section = '';
@@ -351,7 +365,10 @@ async function buildPersonaOnlyPrompt(context, agentOverride, promptOptions) {
     agentOverride?.systemPrompt || '',
   ];
   const sections = [];
-  if (promptOptions.memory) sections.push(['memory', 'Memory', await loadFrozenMemorySection(context, context.agentId)]);
+  if (promptOptions.memory) {
+    sections.push(['memory', 'Memory', await loadFrozenMemorySection(context, context.agentId)]);
+    sections.push(['profile', 'User profile', await loadFrozenProfileSection(context)]);
+  }
   if (promptOptions.skills) {
     const catalog = await loadSkillsCatalogSection(context);
     sections.push(['skills', 'Skills catalog', catalog]);
@@ -396,6 +413,7 @@ const unifiedConfig = {
     // memory, skills and custom instructions are DB reads per call.
     const skillsCatalogSection = promptOptions?.skills === false ? '' : await loadSkillsCatalogSection(context);
     const memorySection = promptOptions?.memory === false ? '' : await loadFrozenMemorySection(context, context.agentId && context.agentId !== 'agent-chat' ? context.agentId : null);
+    const profileSection = promptOptions?.memory === false ? '' : await loadFrozenProfileSection(context);
     const customInstructionsSection = promptOptions?.customInstructions === false ? '' : await loadCustomInstructionsSection(context);
     const workspaceSection = promptOptions?.workspace === false ? '' : await loadFrozenWorkspaceSection(context);
     const asyncToolsEnabled = await loadAsyncToolsEnabled(context);
@@ -408,6 +426,7 @@ const unifiedConfig = {
       blocks,
       skillsCatalogSection,
       memorySection,
+      profileSection,
       customInstructionsSection,
       workspaceSection,
       agentOverride,

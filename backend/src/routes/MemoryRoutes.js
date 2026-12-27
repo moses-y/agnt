@@ -1,6 +1,7 @@
 import express from 'express';
 import MemorySearchService from '../services/MemorySearchService.js';
 import DataExportService from '../services/DataExportService.js';
+import UserProfileMemoryModel, { DEFAULT_PROFILE_PROMPT_MAX_CHARS, formatProfilePromptSection } from '../models/UserProfileMemoryModel.js';
 import { authenticateToken } from './Middleware.js';
 import { requireAuth } from '../utils/authGuard.js';
 
@@ -175,5 +176,74 @@ MemoryRoutes.get('/export/download/:ticket', requireAuthForDownload, async (req,
 });
 MemoryRoutes.all('/export/download/:ticket', methodNotAllowed('GET'));
 MemoryRoutes.all('/export', methodNotAllowed('POST'));
+
+
+/**
+ * Always-on user profile memory endpoints (/api/memory/profile).
+ */
+MemoryRoutes.get('/profile', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const includeInactive = req.query.includeInactive === '1' || req.query.includeInactive === 'true';
+    const kind = typeof req.query.kind === 'string' ? req.query.kind : null;
+    const items = await UserProfileMemoryModel.list(userId, { includeInactive, kind });
+    const promptPreview = formatProfilePromptSection(items);
+    res.json({
+      success: true,
+      items,
+      count: items.length,
+      promptPreview,
+      promptChars: promptPreview.length,
+      maxChars: DEFAULT_PROFILE_PROMPT_MAX_CHARS,
+    });
+  } catch (err) {
+    console.error('[MemoryRoutes] GET /profile failed:', err);
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  }
+});
+
+MemoryRoutes.post('/profile', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const { item, supersededId, deduplicated } = await UserProfileMemoryModel.create(userId, req.body || {});
+    res.status(deduplicated ? 200 : 201).json({
+      success: true,
+      item,
+      supersededId,
+      deduplicated,
+    });
+  } catch (err) {
+    console.error('[MemoryRoutes] POST /profile failed:', err);
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  }
+});
+
+MemoryRoutes.put('/profile/:id', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const updated = await UserProfileMemoryModel.update(userId, req.params.id, req.body || {});
+    if (!updated) {
+      return res.status(404).json({ success: false, error: 'Profile item not found.' });
+    }
+    res.json({ success: true, item: updated });
+  } catch (err) {
+    console.error('[MemoryRoutes] PUT /profile/:id failed:', err);
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  }
+});
+
+MemoryRoutes.delete('/profile/:id', authenticateToken, async (req, res) => {
+  try {
+    const userId = req.user.userId;
+    const deleted = await UserProfileMemoryModel.remove(userId, req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: 'Profile item not found.' });
+    }
+    res.json({ success: true, deleted: true });
+  } catch (err) {
+    console.error('[MemoryRoutes] DELETE /profile/:id failed:', err);
+    res.status(err.status || 500).json({ success: false, error: err.message });
+  }
+});
 
 export default MemoryRoutes;

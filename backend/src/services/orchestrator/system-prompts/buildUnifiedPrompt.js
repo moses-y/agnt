@@ -48,6 +48,7 @@ export async function buildUnifiedSystemPrompt(context = {}, options = {}) {
   const {
     skillsCatalogSection = '',
     memorySection = '',
+    profileSection = '',
     customInstructionsSection = '',
     workspaceSection = '',
     agentOverride = null,
@@ -212,6 +213,7 @@ Tools are provided through the API tools parameter. Use exact tool names. Only u
 
   if (on('mcp_tool_use')) add('mcp_tool_use', 'MCP calling convention', MCP_TOOL_USE_RULES);
 
+  add('profile', 'User profile', profileSection);
   add('custom', 'Custom instructions', customInstructionsSection);
 
   return parts.filter(Boolean).join('\n\n');

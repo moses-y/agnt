@@ -800,6 +800,9 @@ if (files.length > 0 && requestBody && typeof requestBody === 'object') {
       conversationContext._frozenMemorySection = priorContext._frozenMemorySection;
       conversationContext._learningExposure = priorContext._learningExposure;
     }
+    if (priorContext._frozenProfileSection !== undefined) {
+      conversationContext._frozenProfileSection = priorContext._frozenProfileSection;
+    }
     // Every section of the system block must be frozen for the whole
     // conversation, not just recomputed identically and hoped for. These three
     // were being re-derived each turn: custom instructions and the async

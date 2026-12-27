@@ -32,6 +32,16 @@
         <div class="tab-bar">
           <div class="view-tabs">
             <button
+              class="view-tab"
+              :class="{ active: showProfileTab }"
+              @click="showProfileTab = !showProfileTab"
+            >
+              <i class="fas fa-thumbtack"></i> Always-On Profile
+            </button>
+          </div>
+          <div class="tab-sep"></div>
+          <div class="view-tabs">
+            <button
               v-for="tab in typeTabs"
               :key="tab.value"
               class="view-tab"
@@ -65,8 +75,10 @@
           </button>
         </div>
 
+        <ProfileMemorySection v-if="showProfileTab" />
+
         <!-- Grid Layout -->
-        <div v-if="filteredMemories.length > 0 && currentLayout === 'grid'" class="card-grid memory-grid">
+        <div v-if="!showProfileTab && filteredMemories.length > 0 && currentLayout === 'grid'" class="card-grid memory-grid">
           <div
             v-for="mem in filteredMemories"
             :key="mem.id"
@@ -99,7 +111,7 @@
         </div>
 
         <!-- Table Layout -->
-        <div v-if="filteredMemories.length > 0 && currentLayout === 'table'" class="memory-table-container">
+        <div v-if="!showProfileTab && filteredMemories.length > 0 && currentLayout === 'table'" class="memory-table-container">
           <table class="memory-table">
             <thead>
               <tr>
@@ -138,7 +150,7 @@
         </div>
 
         <!-- Empty State -->
-        <div v-if="filteredMemories.length === 0" class="empty-state-container">
+        <div v-if="!showProfileTab && filteredMemories.length === 0" class="empty-state-container">
           <div class="empty-state">
             <i class="fas fa-database"></i>
             <p>No memories found</p>
@@ -219,6 +231,7 @@ import BaseScreen from '@/views/Terminal/CenterPanel/BaseScreen.vue';
 import ScreenToolbar from '@/views/Terminal/_components/ScreenToolbar.vue';
 import SimpleModal from '@/views/_components/common/SimpleModal.vue';
 import CustomSelect from '@/views/_components/common/CustomSelect.vue';
+import ProfileMemorySection from './ProfileMemorySection.vue';
 
 const store = useStore();
 const mobileView = inject('isMobile', ref(false));
@@ -229,6 +242,7 @@ const simpleModal = ref(null);
 const searchQuery = ref('');
 const currentLayout = ref('grid');
 const activeTypeFilter = ref('all');
+const showProfileTab = ref(false);
 const activeAgentFilter = ref('all');
 const selectedMemory = ref(null);
 const showAddModal = ref(false);

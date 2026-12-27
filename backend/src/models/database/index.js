@@ -2,6 +2,7 @@ import { initializeTeamOwnership } from './ownership/initializeTeamOwnership.js'
 import { initializeGoalLifecycleVersions } from './goalLifecycleVersions.js';
 import { initializeLearningSchema } from './learningSchema.js';
 import { initializePreferenceSchema } from './preferenceSchema.js';
+import { initializeUserProfileSchema } from './userProfileSchema.js';
 import { initializeGoalObjectives } from './goalObjectives.js';
 import sqlite3 from 'sqlite3';
 import path from 'path';
@@ -469,6 +470,7 @@ const dbReady = skipSchemaInit
   .then(async () => {
     await initializeGoalLifecycleVersions(db);
     await initializeLearningSchema(db);
+    await initializeUserProfileSchema(db);
     await initializeGoalObjectives(db);
     console.log('All indexes ready');
   })

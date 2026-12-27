@@ -43,19 +43,64 @@ export function createMemoryActions({ guardSession = false } = {}) {
     deleteOrphanedMemories() {
       return api('/insights/memory/orphaned', { method: 'DELETE' });
     },
+
+    async fetchProfileMemory({ commit }) {
+      const token = guardSession ? getAuthToken() : null;
+      return runStoreAction(commit, async () => {
+        const data = await api('/memory/profile');
+        if (guardSession && token !== getAuthToken()) return [];
+        commit('SET_PROFILE_ITEMS', data.items || []);
+        commit('SET_PROFILE_META', {
+          promptChars: data.promptChars || 0,
+          maxChars: data.maxChars || 4000,
+        });
+        return data.items || [];
+      }, { fallback: [] });
+    },
+    async addProfileMemory({ dispatch }, payload) {
+      const data = await api('/memory/profile', {
+        method: 'POST',
+        body: payload,
+      });
+      await dispatch('fetchProfileMemory');
+      return data;
+    },
+    async updateProfileMemory({ dispatch }, { id, ...patch }) {
+      const data = await api(`/memory/profile/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: patch,
+      });
+      await dispatch('fetchProfileMemory');
+      return data;
+    },
+    async deleteProfileMemory({ dispatch }, id) {
+      await api(`/memory/profile/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      await dispatch('fetchProfileMemory');
+    },
   };
 }
 
 export default {
   namespaced: true,
-  state: { agentMemories: [], error: null },
+  state: {
+    agentMemories: [],
+    profileItems: [],
+    profileMeta: { promptChars: 0, maxChars: 4000 },
+    error: null,
+  },
   mutations: {
     SET_AGENT_MEMORIES(state, rows) { state.agentMemories = rows || []; },
+    SET_PROFILE_ITEMS(state, rows) { state.profileItems = rows || []; },
+    SET_PROFILE_META(state, meta) { state.profileMeta = meta || { promptChars: 0, maxChars: 4000 }; },
     SET_ERROR(state, error) { state.error = error; },
   },
   actions: createMemoryActions({ guardSession: true }),
   getters: {
     agentMemories: (state) => state.agentMemories,
+    profileItems: (state) => state.profileItems,
+    profileMeta: (state) => state.profileMeta,
     error: (state) => state.error,
   },
 };
