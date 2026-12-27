@@ -263,7 +263,7 @@ const RetentionService = {
     minConversationBytes = 65536,
     batchSize = DEFAULTS.batchSize,
     maxBatches = 20,
-    dryRun = false,
+    dryRun = DEFAULTS.dryRun,
     shouldStop = () => false,
   } = {}) {
     const startedAt = Date.now();

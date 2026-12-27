@@ -71,30 +71,35 @@ export async function runStorageMaintenance({ shouldStop = () => stopRequested }
     console.warn('[StorageMaintenance] saved-chat search compaction failed (will retry next start):', err.message);
   }
 
-  try {
-    report.executionRetention = await RetentionService.pruneExecutionHistory({ shouldStop });
-    const { workflowExecutionsDeleted, toolExecutionsDeleted, conversationLogsCompacted } = report.executionRetention;
-    if (workflowExecutionsDeleted + toolExecutionsDeleted + conversationLogsCompacted > 0) {
-      console.log(
-        `[StorageMaintenance] retention pruned ${workflowExecutionsDeleted} workflow run(s), ` +
-        `${toolExecutionsDeleted} tool run(s), compacted ${conversationLogsCompacted} conversation log(s)`
-      );
+  if (process.env.AGNT_ENABLE_DESTRUCTIVE_RETENTION === '1') {
+    try {
+      report.executionRetention = await RetentionService.pruneExecutionHistory({ dryRun: false, shouldStop });
+      const { workflowExecutionsDeleted, toolExecutionsDeleted, conversationLogsCompacted } = report.executionRetention;
+      if (workflowExecutionsDeleted + toolExecutionsDeleted + conversationLogsCompacted > 0) {
+        console.log(
+          `[StorageMaintenance] retention pruned ${workflowExecutionsDeleted} workflow run(s), ` +
+          `${toolExecutionsDeleted} tool run(s), compacted ${conversationLogsCompacted} conversation log(s)`
+        );
+      }
+    } catch (err) {
+      report.status = 'partial';
+      report.executionRetention = { status: 'failed', error: err.message };
+      console.warn('[StorageMaintenance] execution retention failed (will retry next pass):', err.message);
     }
-  } catch (err) {
-    report.status = 'partial';
-    report.executionRetention = { status: 'failed', error: err.message };
-    console.warn('[StorageMaintenance] execution retention failed (will retry next pass):', err.message);
-  }
 
-  try {
-    report.memoryPruning = await AgentMemoryModel.pruneUnusedStaleMemories({ shouldStop });
-    if (report.memoryPruning.deletedTotal > 0) {
-      console.log(`[StorageMaintenance] pruned ${report.memoryPruning.deletedTotal} unused stale agent_memory row(s)`);
+    try {
+      report.memoryPruning = await AgentMemoryModel.pruneUnusedStaleMemories({ dryRun: false, shouldStop });
+      if (report.memoryPruning.deletedTotal > 0) {
+        console.log(`[StorageMaintenance] pruned ${report.memoryPruning.deletedTotal} unused stale agent_memory row(s)`);
+      }
+    } catch (err) {
+      report.status = 'partial';
+      report.memoryPruning = { status: 'failed', error: err.message };
+      console.warn('[StorageMaintenance] memory pruning failed (will retry next pass):', err.message);
     }
-  } catch (err) {
-    report.status = 'partial';
-    report.memoryPruning = { status: 'failed', error: err.message };
-    console.warn('[StorageMaintenance] memory pruning failed (will retry next pass):', err.message);
+  } else {
+    report.executionRetention = { status: 'paused' };
+    report.memoryPruning = { status: 'paused' };
   }
 
   // After the compaction, so the pages it freed are returned in the same pass.

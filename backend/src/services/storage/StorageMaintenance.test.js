@@ -23,6 +23,8 @@ vi.mock('../../models/AgentMemoryModel.js', () => ({
 const { isDataDirOwner } = await import('../../models/database/dataDirOwnership.js');
 const { compactSavedChatSearchIndex } = await import('./savedChatSearchCompaction.js');
 const { reclaimFreePages, databaseSpaceStats } = await import('./freePages.js');
+const RetentionService = (await import('./RetentionService.js')).default;
+const AgentMemoryModel = (await import('../../models/AgentMemoryModel.js')).default;
 const { runStorageMaintenance, getLastStorageMaintenanceReport } = await import('./StorageMaintenance.js');
 
 const STATS = { pageSize: 4096, pageCount: 1000, freelistCount: 100, autoVacuum: 0, fileBytes: 4096000, freeBytes: 409600, liveBytes: 3686400 };
@@ -75,6 +77,17 @@ describe('runStorageMaintenance', () => {
       freePages: { status: 'skipped:auto_vacuum=0', pagesFreed: 0, bytesFreed: 0 },
     });
     expect(reclaimFreePages).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses destructive execution retention and memory pruning by default', async () => {
+    delete process.env.AGNT_ENABLE_DESTRUCTIVE_RETENTION;
+    isDataDirOwner.mockResolvedValue(true);
+    compactSavedChatSearchIndex.mockResolvedValue({ status: 'complete', reindexed: 0 });
+    const report = await runStorageMaintenance();
+    expect(RetentionService.pruneExecutionHistory).not.toHaveBeenCalled();
+    expect(AgentMemoryModel.pruneUnusedStaleMemories).not.toHaveBeenCalled();
+    expect(report.executionRetention).toEqual({ status: 'paused' });
+    expect(report.memoryPruning).toEqual({ status: 'paused' });
   });
 
   it('still completes the pass when the size read fails', async () => {

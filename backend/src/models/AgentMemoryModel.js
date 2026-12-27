@@ -547,7 +547,7 @@ class AgentMemoryModel {
     maxUnusedRows = 5000,
     batchSize = 500,
     maxBatches = 20,
-    dryRun = false,
+    dryRun = true,
     shouldStop = () => false,
   } = {}) {
     const types = [...AUTO_EXTRACTED_MEMORY_TYPES];
