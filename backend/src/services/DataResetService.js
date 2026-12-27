@@ -33,7 +33,7 @@ export const RESET_GROUPS = Object.freeze([
     id: 'memory',
     label: 'Memory and insights',
     description: 'What your agents remember, and what AGNT learned from past runs.',
-    tables: ['agent_memory', 'insights', 'golden_standards', 'evolution_performance_snapshots', 'evolution_core_runs', 'mutation_history'],
+    tables: ['agent_memory', 'user_profile_items', 'insights', 'golden_standards', 'evolution_performance_snapshots', 'evolution_core_runs', 'mutation_history'],
   },
   {
     id: 'work',

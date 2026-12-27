@@ -161,6 +161,15 @@ export const EXPORT_CATEGORIES = [
     pageSize: 500,
   },
   {
+    id: 'userProfile',
+    label: 'Always-on profile',
+    description: 'Standing rules and basic facts included in every conversation.',
+    table: 'user_profile_items',
+    scope: 'user_id = ?',
+    dateColumn: 'created_at',
+    pageSize: 200,
+  },
+  {
     id: 'insights',
     label: 'Insights',
     description: 'Improvement insights extracted from runs, with evidence and status.',

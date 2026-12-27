@@ -83,6 +83,7 @@ const exec = (sql) => new Promise((resolve, reject) => rawDb.exec(sql, (e) => (e
 
 const SCHEMA = `
 CREATE TABLE agent_memory (id TEXT PRIMARY KEY, agent_id TEXT, user_id TEXT, memory_type TEXT, content TEXT, created_at TEXT);
+CREATE TABLE user_profile_items (id TEXT PRIMARY KEY, user_id TEXT, kind TEXT, category TEXT, slot_key TEXT, content TEXT, source_quote TEXT, status TEXT, superseded_by TEXT, sort_order INTEGER, created_at TEXT, updated_at TEXT);
 CREATE TABLE insights (id TEXT PRIMARY KEY, user_id TEXT, title TEXT, evidence TEXT, created_at TEXT);
 CREATE TABLE conversation_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT, user_id TEXT, initial_prompt TEXT, full_history TEXT, updated_at TEXT);
 CREATE TABLE agent_executions (id TEXT PRIMARY KEY, user_id TEXT, agent_name TEXT, status TEXT, start_time TEXT);
@@ -113,6 +114,8 @@ async function seed() {
   await run(`INSERT INTO agent_memory VALUES ('m2','annie',?, 'fact','{"structured":true}','2026-09-02T00:00:00.000Z')`, [A]);
   await run(`INSERT INTO agent_memory VALUES ('m3','annie',?, 'fact','not {json','2026-09-03 08:00:00')`, [A]);
   await run(`INSERT INTO agent_memory VALUES ('mb','annie',?, 'fact','SECRET-OF-B','2026-09-02 10:00:00')`, [B]);
+  await run(`INSERT INTO user_profile_items VALUES ('prof-a', ?, 'rule', 'rule', 'rule:style', 'Be brief', NULL, 'active', NULL, 0, '2026-09-02 09:00:00', '2026-09-02 09:00:00')`, [A]);
+  await run(`INSERT INTO user_profile_items VALUES ('prof-b', ?, 'rule', 'rule', NULL, 'SECRET-PROFILE-B', NULL, 'active', NULL, 0, '2026-09-02 09:00:00', '2026-09-02 09:00:00')`, [B]);
 
   await run(`INSERT INTO insights VALUES ('i1',?,'faster','[1,2,3]','2026-09-02 10:00:00')`, [A]);
   await run(`INSERT INTO insights VALUES ('ib',?,'SECRET-OF-B','[]','2026-09-02 10:00:00')`, [B]);
@@ -209,7 +212,7 @@ describe('DataExportService — full export', () => {
     expect(JSON.stringify(doc)).not.toContain('SECRET-OF-B');
     expect(doc.counts).toEqual({
       tools: 1, skills: 1, workflows: 1, agents: 1, widgets: 1,
-      memories: 3, insights: 1, conversations: 1, traces: 2, workflowRuns: 1, goals: 1, outputs: 1, workflowVersions: 2,
+      memories: 3, userProfile: 1, insights: 1, conversations: 1, traces: 2, workflowRuns: 1, goals: 1, outputs: 1, workflowVersions: 2,
     });
     for (const [id, n] of Object.entries(doc.counts)) expect(doc[id]).toHaveLength(n);
   });

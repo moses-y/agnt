@@ -39,6 +39,7 @@ async function seed() {
   await run("INSERT INTO widget_definitions(id,user_id,name,source_code) VALUES('rt-widget',?,'Clock','<div/>')", [A]);
   // History
   await run("INSERT INTO agent_memory(id,agent_id,user_id,memory_type,content) VALUES('rt-mem','rt-agent',?,'fact','likes tea')", [A]);
+  await run("INSERT INTO user_profile_items(id,user_id,kind,category,content,status) VALUES('rt-prof',?,'rule','rule','Size work in LOC','active')", [A]);
   await run("INSERT INTO conversation_logs(conversation_id,user_id,initial_prompt,full_history) VALUES('rt-conv',?,'hi','[]')", [A]);
   await run("INSERT INTO content_outputs(id,user_id,title,content) VALUES('rt-out',?,'report','# hi')", [A]);
   await run("INSERT INTO goals(id,user_id,title,description) VALUES('rt-goal',?,'ship','Ship it')", [A]);
