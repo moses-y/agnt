@@ -333,8 +333,10 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
         rawToolCalls = r0.toolCalls;
 
         responseMessage = roundResponse;
-        newMessages.push(responseMessage);
-        loopMessages = [...loopMessages, responseMessage];
+        if (responseMessage) {
+          newMessages.push(responseMessage);
+          loopMessages = [...loopMessages, responseMessage];
+        }
 
         const toolCalls = Array.isArray(rawToolCalls) ? rawToolCalls : [];
         if (toolCalls.length === 0) {
@@ -425,16 +427,18 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
         });
 
         responseMessage = finalWrapped.responseMessage;
-        newMessages.push(responseMessage);
+        if (responseMessage) newMessages.push(responseMessage);
       }
 
       // Extract content to check if message is empty
       let finalContent = '';
       if (context.normalizedProvider === 'anthropic') {
-        const textBlock = responseMessage.content?.find((c) => c.type === 'text');
-        finalContent = textBlock ? textBlock.text : '';
+        const textBlock = Array.isArray(responseMessage?.content)
+          ? responseMessage.content.find((c) => c.type === 'text')
+          : null;
+        finalContent = textBlock ? textBlock.text : (typeof responseMessage?.content === 'string' ? responseMessage.content : '');
       } else {
-        finalContent = responseMessage.content || '';
+        finalContent = responseMessage?.content || '';
       }
 
       // Ensure finalContent is a string
@@ -442,7 +446,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
         finalContent = JSON.stringify(finalContent);
       }
 
-      const ranTools = newMessages.some((m) => m.role === 'tool' || (Array.isArray(m.content) && m.content.some((c) => c?.type === 'tool_result')));
+      const ranTools = newMessages.some((m) => m && (m.role === 'tool' || (Array.isArray(m.content) && m.content.some((c) => c?.type === 'tool_result'))));
       if ((!finalContent || finalContent.trim() === '') && !ranTools) {
         log(`[AutonomousMessage] Skipping empty autonomous message for conversation ${conversationId}`);
         // Still broadcast end so frontend clears "thinking" indicator
@@ -464,7 +468,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
         conversationId,
         chatType: context.chatType || null,
         assistantMessageId,
-        content: responseMessage.content,
+        content: responseMessage?.content ?? '',
         timestamp: Date.now(),
       });
 

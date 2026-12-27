@@ -192,11 +192,61 @@ describe('failures', () => {
 
   it('finishes the turn with a recovery message when the model call throws', async () => {
     const { first, executions } = await play('provider-throws');
-    expect(first.result.status).toBe('error');
-    expect(eventsNamed(first, 'error')).toEqual([expect.objectContaining({ continuing: true, recovery: true })]);
+    expect(first.result).toMatchObject({ status: 'error', error: { message: '500 internal error' } });
+    expect(eventsNamed(first, 'error')).toEqual([expect.objectContaining({ error: '500 internal error', continuing: true, recovery: true })]);
     expect(eventsNamed(first, 'final_content')).toEqual([expect.objectContaining({ recovered_from_error: true })]);
     expect(finished(first)).toBe(true);
-    expect(executions[0].status).toBe('failed');
+    expect(executions[0]).toMatchObject({ status: 'failed', error: '500 internal error' });
+  }, TIMEOUT);
+
+  it('surfaces the real error when the model call throws mid-turn after a tool round', async () => {
+    const { toolCall } = await import('./orchestrator/turn/turnScenarios.testkit.js');
+    createLlmAdapter.mockReset();
+    const h = await createTurnHarness({ impl: orchestrator, createLlmAdapter, key: 'provider-throws-mid-turn' });
+    h.script('openai', [
+      { toolCalls: [toolCall('c1', 'web_search', { query: 'agnt' })] },
+      { throws: new Error('API Error: upstream refused the request') },
+    ]);
+    h.tool('web_search', async () => FIXTURE_RESULT);
+    const first = await h.turn({ body: { message: 'search for agnt', provider: 'openai', model: 'gpt-4o-mini' } });
+    const trace = await h.finish();
+    const executions = trace.footprint.agent_executions || [];
+    expect(first.modelCalls).toHaveLength(2);
+    expect(first.result).toMatchObject({ status: 'error', error: { message: 'API Error: upstream refused the request' } });
+    expect(eventsNamed(first, 'error')).toEqual([
+      expect.objectContaining({ error: 'API Error: upstream refused the request', continuing: true, recovery: true }),
+    ]);
+    expect(eventsNamed(first, 'final_content')).toEqual([expect.objectContaining({ recovered_from_error: true })]);
+    expect(finished(first)).toBe(true);
+    expect(executions[0]).toMatchObject({ status: 'failed', error: 'API Error: upstream refused the request' });
+  }, TIMEOUT);
+
+  it('reports a single non-recoverable error without crashing when a provider throws with fallback disabled', async () => {
+    const { toolCall } = await import('./orchestrator/turn/turnScenarios.testkit.js');
+    createLlmAdapter.mockReset();
+    const h = await createTurnHarness({ impl: orchestrator, createLlmAdapter, key: 'provider-throws-no-fallback' });
+    h.script('openai', [
+      { toolCalls: [toolCall('c1', 'web_search', { query: 'agnt' })] },
+      { throws: new Error('API Error: provider unavailable') },
+    ]);
+    h.tool('web_search', async () => FIXTURE_RESULT);
+    const first = await h.turn({
+      body: {
+        message: 'search for agnt',
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+      },
+      internalRuntime: { model: { fallback: 'none' } },
+    });
+    const trace = await h.finish();
+    const executions = trace.footprint.agent_executions || [];
+    expect(first.modelCalls).toHaveLength(2);
+    expect(first.result).toMatchObject({ status: 'error', error: { message: 'API Error: provider unavailable' } });
+    expect(eventsNamed(first, 'error')).toEqual([
+      expect.objectContaining({ error: 'API Error: provider unavailable', recoverable: false }),
+    ]);
+    expect(finished(first)).toBe(true);
+    expect(executions[0]).toMatchObject({ status: 'failed', error: 'API Error: provider unavailable' });
   }, TIMEOUT);
 
   it('finishes the turn with a recovery message when a step after the tools throws', async () => {

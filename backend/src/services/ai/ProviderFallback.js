@@ -514,6 +514,7 @@ export async function runWithFallback({ chain, runOne, shouldStop, onFallback, v
         recoveredFromError: true,
         recoveredError: err?.message || String(err),
         _threw: true,
+        _thrownError: err,
       };
     }
 

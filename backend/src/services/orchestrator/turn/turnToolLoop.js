@@ -21,7 +21,7 @@ import { composeChain } from '../chainComposer.js';
 import { scheduleAutoTitle } from '../conversationTitler.js';
 import { generateSuggestions, fallbackSuggestions } from '../suggestions.js';
 import { providerHealth } from '../../ai/providerHealth.js';
-import { unansweredReason } from '../../ai/runOutcome.js';
+import { unansweredReason, isDeliberateStop } from '../../ai/runOutcome.js';
 import CustomOpenAIProviderService from '../../ai/CustomOpenAIProviderService.js';
 import { computeCacheSavings } from '../../../utils/cacheSavings.js';
 import { recordLlmCall } from '../../execution/LedgerRecorder.js';
@@ -105,6 +105,44 @@ import { __failoverMemory, pendingSteers, stashSteer, drainSteer, clearSteer, ap
 
 export async function runTurnToolLoop(turn) {
   const { userId, authToken, chatType, managedAsyncCallbacks, config, streamAbortController, conversationId, sendEvent, openToolCalls, conversationContext, tokenAccumulator, manageKeepingTurnContext, agentMeta, accumulateUsage, toolExecutionDetails, asyncToolsGloballyDisabled, stripAsyncControlParams, asyncQueuedFingerprints, syncStartedFingerprints, announceToolCallChunk, claimToolRun, settleUnclaimedEagerRuns, streamAcrossChain, onStreamChunk, runToolCall, eagerToolRuns, __emitManifestForServedProvider, runtime } = turn;
+
+  const handleRecoveredResponse = (response) => {
+    if (!response?.recoveredFromError || isDeliberateStop(streamAbortController.signal)) return;
+    if (runtime.model.fallback === 'none' || isLocalProvider(turn.normalizedProvider)) {
+      turn.streamErrorForLogging = {
+        message: response.recoveredError || 'Provider request failed',
+        details: String(response.recoveredError || ''),
+      };
+      sendEvent('error', {
+        error: response.recoveredError || 'Provider request failed',
+        provider: turn.normalizedProvider,
+        model: turn.model,
+        recoverable: false,
+      });
+      return;
+    }
+    if (response._threw && !turn.responseMessage) {
+      throw (response._thrownError instanceof Error
+        ? response._thrownError
+        : new Error(response.recoveredError || 'Provider request failed'));
+    }
+    turn.unansweredTurnError = unansweredReason(response) || turn.unansweredTurnError;
+    const extracted = extractDisplayText(turn.responseMessage?.content);
+    const scrubbed = scrubEmptyPlaceholder(extracted);
+    if (scrubbed) {
+      sendEvent('content_delta', {
+        assistantMessageId: turn.assistantMessageId,
+        delta: scrubbed,
+        accumulated: scrubbed,
+      });
+    } else {
+      console.warn(
+        `[Empty Response] provider=${turn.normalizedProvider} model=${turn.model} ` +
+        `round=${turn.currentRound} chatType=${chatType} recoveredError="${response.recoveredError || 'unknown'}" ` +
+        `→ suppressing empty/error placeholder from chat stream`
+      );
+    }
+  };
 while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config.maxToolRounds && !streamAbortController.signal.aborted) {
       turn.currentRound++;
       console.log(`[Tool Loop] Round ${turn.currentRound}: Executing ${turn.toolCalls.length} tool(s)`);
@@ -439,23 +477,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
       // chat. Use extractDisplayText so arrays unwrap correctly, and
       // scrubEmptyPlaceholder so the bookkeeping placeholder
       // ("[The model returned an empty response.]") never reaches the UI.
-      if (nextResponse.recoveredFromError && turn.responseMessage.content) {
-        const extracted = extractDisplayText(turn.responseMessage.content);
-        const scrubbed = scrubEmptyPlaceholder(extracted);
-        if (scrubbed) {
-          sendEvent('content_delta', {
-            assistantMessageId: turn.assistantMessageId,
-            delta: scrubbed,
-            accumulated: scrubbed,
-          });
-        } else {
-          console.warn(
-            `[Empty Response] provider=${turn.normalizedProvider} model=${turn.model} ` +
-            `round=${turn.currentRound} chatType=${chatType} recoveredError="${nextResponse.recoveredError || 'unknown'}" ` +
-            `→ suppressing empty/error placeholder from chat stream`
-          );
-        }
-      }
+      handleRecoveredResponse(nextResponse);
 
       safePushAssistantMessage(turn.messages, turn.responseMessage);
 
@@ -470,7 +492,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
         !streamAbortController.signal.aborted &&
         turn.continuationNudges < MAX_CONTINUATION_NUDGES &&
         turn.currentRound < config.maxToolRounds &&
-        isNonTerminalStatus(scrubEmptyPlaceholder(extractDisplayText(turn.responseMessage.content)))
+        isNonTerminalStatus(scrubEmptyPlaceholder(extractDisplayText(turn.responseMessage?.content)))
       ) {
         turn.continuationNudges++;
         turn.currentRound++;
@@ -526,6 +548,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
         if (conversationContext._estimateCalibration > 0) {
           recordCalibration(turn.normalizedProvider, turn.model, conversationContext._estimateCalibration);
         }
+        handleRecoveredResponse(nudgedResponse);
         safePushAssistantMessage(turn.messages, turn.responseMessage);
       }
 
@@ -586,7 +609,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
     // Extract final content — always extract text from content arrays.
     // scrubEmptyPlaceholder collapses the bookkeeping placeholder to ''; the
     // safety-net follow-up below will then trigger a real summary turn.
-    turn.finalContentForLogging = scrubEmptyPlaceholder(extractDisplayText(turn.responseMessage.content));
+    turn.finalContentForLogging = scrubEmptyPlaceholder(extractDisplayText(turn.responseMessage?.content));
 
     // Safety net: if tool loop ran but final response has no text content,
     // make one more LLM call to generate a summary response.
@@ -597,7 +620,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
     // no text: the user must get a real summary, never "(Continuing.)".
     // Scoped like the nudge - other providers' round-end logic is unchanged.
     const finalIsStatusOnly = continuationGuardsApply(turn.normalizedProvider) && isNonTerminalStatus(turn.finalContentForLogging);
-    if (turn.currentRound > 0 && (!turn.finalContentForLogging || finalIsStatusOnly) && !turn.floorPassed) {
+    if (turn.currentRound > 0 && (!turn.finalContentForLogging || finalIsStatusOnly) && !turn.floorPassed && !turn.streamErrorForLogging && !streamAbortController.signal.aborted) {
       console.log(
         finalIsStatusOnly
           ? '[Tool Loop] Final response was a status line with no tool call, requesting a real summary'
@@ -672,11 +695,16 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
       if (conversationContext._estimateCalibration > 0) {
         recordCalibration(turn.normalizedProvider, turn.model, conversationContext._estimateCalibration);
       }
-        if (followUpResponse.responseMessage.content) {
+        if (followUpResponse.responseMessage?.content) {
           turn.finalContentForLogging = scrubEmptyPlaceholder(
             extractDisplayText(followUpResponse.responseMessage.content)
           );
+          if (turn.finalContentForLogging && !followUpResponse.recoveredFromError) {
+            turn.unansweredTurnError = null;
+          }
           safePushAssistantMessage(turn.messages, followUpResponse.responseMessage);
+        } else if (followUpResponse.recoveredFromError) {
+          console.error('[Tool Loop] Follow-up LLM call failed:', followUpResponse.recoveredError || 'Provider request failed');
         }
       } catch (followUpError) {
         console.error('[Tool Loop] Follow-up LLM call failed:', followUpError.message);

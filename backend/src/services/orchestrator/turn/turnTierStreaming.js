@@ -317,6 +317,8 @@ const onStreamChunk = (chunk) => {
         // error the caller can branch on, not as prose in the answer stream.
         turn.streamErrorForLogging = { message: recoveredError || 'Provider request failed', details: String(recoveredError || '') };
         sendEvent('error', { error: recoveredError || 'Provider request failed', provider: turn.normalizedProvider, model: turn.model, recoverable: false });
+      } else if (_r0._threw && !turn.responseMessage) {
+        throw (_r0._thrownError instanceof Error ? _r0._thrownError : new Error(recoveredError || 'Provider request failed'));
       } else {
         // Shown as the reply below, but the run did not succeed.
         turn.unansweredTurnError = unansweredReason(_r0);
