@@ -564,12 +564,13 @@ export const communicationTools = {
   save_agent_memory: {
     schema: { type: 'function', function: {
       name: 'save_agent_memory',
-      description: 'Search get_agent_memories(query) first. Reuse an existing lesson or retain nothing unless there is new evidence. Behavioral learning requires lesson {when, action, boundary, evidence}. Explicit user facts/preferences/corrections require user_statement quoting this episode. Do not save episode summaries.',
+      description: 'Search get_agent_memories(query) first. Reuse an existing lesson or retain nothing unless there is new evidence. Behavioral learning requires lesson {when, action, boundary, evidence}. Explicit user facts/preferences/corrections require user_statement quoting this episode. When a new memory fully replaces an older one, pass its id in supersedes. Do not save episode summaries.',
       parameters: { type: 'object', properties: {
         memory_type: { type: 'string', enum: ['fact', 'preference', 'correction', 'context', 'pattern', 'tool_insight', 'workflow_insight', 'prompt_guidance'] },
         content: { type: 'string', description: 'Concise memory; structured lesson fields are authoritative for lessons.' },
         lesson: LESSON_SCHEMA,
         user_statement: { type: 'string', description: 'Exact supporting words from the current user message.' },
+        supersedes: { type: 'array', maxItems: 10, items: { type: 'string' }, description: 'Ids of memories this one fully replaces. Restate anything in them that is still true.' },
       }, required: ['memory_type', 'content'] },
     } },
     execute: async (args, authToken, context) => {
@@ -579,8 +580,19 @@ export const communicationTools = {
           executionId: context?.executionId, conversationId: context?.conversationId, userText: context?.latestUserMessage,
         });
         const AgentMemoryModel = (await import('../../../models/AgentMemoryModel.js')).default;
-        const id = await AgentMemoryModel.create(write);
-        return JSON.stringify({ success: true, message: 'Memory retained (new or exact existing lesson)', id });
+        const id = await AgentMemoryModel.create({ ...write, supersedes: args.supersedes });
+        const result = { success: true, message: 'Memory retained (new or exact existing lesson)', id };
+        if (args.supersedes?.length) result.superseded = args.supersedes;
+        else if (!write.lesson) {
+          // The memory is already saved, so a failed lookup only costs the hint.
+          const similar = await AgentMemoryModel.findPossibleConflicts({ userId: write.userId, agentId: write.agentId, content: write.content, excludeId: id })
+            .catch(error => { console.warn('[save_agent_memory] Similar-memory lookup failed:', error.message); return []; });
+          if (similar.length) {
+            result.similar_memories = similar.map(memory => ({ id: memory.id, type: memory.memory_type, content: memory.content.slice(0, 240) }));
+            result.next = 'If the new memory fully replaces any of these, repeat this exact save with their ids in supersedes. Otherwise do nothing.';
+          }
+        }
+        return JSON.stringify(result);
       } catch (error) {
         console.warn('[save_agent_memory] Not retained:', error.message);
         return JSON.stringify({ success: false, error: error.message });

@@ -82,10 +82,8 @@ async function executeTaskDeterministic(repoRoot, task, workspaceDir) {
     const Model = mod?.default || mod;
     toolCalls.push('get_agent_memories');
     if (typeof Model?.rankPromptInjectionCandidates === 'function' && Array.isArray(task.memoryCandidates)) {
-      const terms = String(task.memoryQuery || '').toLowerCase().split(/[^a-z0-9_]+/).filter(t => t.length >= 2);
-      const ranked = Model.rankPromptInjectionCandidates(task.memoryCandidates, terms, {
-        limit: task.memoryLimit || 5,
-      });
+      const candidates = task.memoryCandidates.map(c => ({ ...c, memory_type: c.memory_type ?? c.type }));
+      const ranked = Model.rankPromptInjectionCandidates(candidates, Model.promptTerms(task.memoryQuery), task.memoryLimit || 5);
       responseText = ranked.map(r => `[${r.type}] ${r.content}`).join('\n');
       meta.returnedCount = ranked.length;
       meta.sludgeCount = ranked.filter(r => ['workflow_insight', 'pattern', 'tool_insight', 'prompt_guidance'].includes(r.type)).length;

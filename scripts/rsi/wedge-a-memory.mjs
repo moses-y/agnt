@@ -11,7 +11,7 @@
  * Compares 3 Arms:
  *   Arm 0: Incumbent (raw searchRelevant over all 100k+ rows)
  *   Arm 1: Zero-Memory ablation (proves recall collapses to 0%)
- *   Arm 2: Candidate (promptInjection: true — sludge filter + coverage gate + type boost + Jaccard dedupe)
+ *   Arm 2: Candidate (searchRelevant with promptInjection: true, exactly as shipped)
  */
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -80,26 +80,33 @@ const dbAll = (conn, sql, params = []) =>
 const dbGet = (conn, sql, params = []) =>
   new Promise((resolve, reject) => conn.get(sql, params, (err, row) => (err ? reject(err) : resolve(row || null))));
 
+const contentWords = (text) => new Set(String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(w => w.length >= 3));
+function wordOverlap(a, b) {
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const word of a) if (b.has(word)) shared++;
+  return shared / (a.size + b.size - shared);
+}
+
+/** Arm 0 is the plain full-index query; arm 2 is the retrieval that ships. */
 async function queryOnDb(conn, { userId, query, limit = 5, promptInjection = false, memoryType = null }) {
-  const { where, params } = AgentMemoryModel.scope({ userId, agentId: 'orchestrator', memoryType });
-  if (promptInjection && !memoryType) {
-    where.push(`COALESCE(m.memory_type, 'context') NOT IN ('workflow_insight', 'pattern', 'tool_insight', 'prompt_guidance')`);
-    where.push(`COALESCE(m.relevance_score, 1.0) > 0.25`);
+  if (promptInjection) {
+    const LiveModel = class extends AgentMemoryModel {
+      static _all(sql, params) { return dbAll(conn, sql, params); }
+    };
+    return LiveModel.searchRelevant({ userId, agentId: 'orchestrator', query, limit, memoryType: memoryType || undefined, promptInjection: true });
   }
+  const { where, params } = AgentMemoryModel.scope({ userId, agentId: 'orchestrator', memoryType });
   const terms = AgentMemoryModel.queryTerms(query);
   if (!terms.length) return [];
-  const fetchLimit = promptInjection ? 80 : 50;
   const rows = await dbAll(
     conn,
     `SELECT m.*, bm25(agent_memory_fts) AS _rank FROM agent_memory_fts
      JOIN agent_memory m ON m.id = agent_memory_fts.doc_id
      WHERE agent_memory_fts MATCH ? AND ${where.join(' AND ')}
-     ORDER BY _rank, m.id LIMIT ?`,
-    [terms.join(' OR '), ...params, fetchLimit]
+     ORDER BY _rank, m.id LIMIT 50`,
+    [terms.join(' OR '), ...params]
   );
-  if (promptInjection) {
-    return AgentMemoryModel.rankPromptInjectionCandidates(rows, terms, limit);
-  }
   const coverage = row => {
     const text = String(row.content).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
     return terms.filter(term => (' ' + text).includes(' ' + term.replace(/["*]/g, ''))).length;
@@ -122,17 +129,17 @@ function scoreTask(task, returnedRows) {
   const tokens = Math.ceil((digest.text || '').length / 4);
   const sludgeCount = returnedRows.filter(r => SLUDGE_TYPES.has(r.memory_type)).length;
   let dupPairs = 0;
-  const tokSets = returnedRows.map(r => AgentMemoryModel._normalizeTokens(r.content));
+  const tokSets = returnedRows.map(r => contentWords(r.content));
   for (let i = 0; i < tokSets.length; i++) {
     for (let j = i + 1; j < tokSets.length; j++) {
-      if (AgentMemoryModel._jaccard(tokSets[i], tokSets[j]) >= 0.75) dupPairs++;
+      if (wordOverlap(tokSets[i], tokSets[j]) >= 0.75) dupPairs++;
     }
   }
 
   if (task.kind === 'recall_required') {
     const hit = returnedRows.some(r =>
       r.id === task.expectedId ||
-      AgentMemoryModel._jaccard(AgentMemoryModel._normalizeTokens(r.content), AgentMemoryModel._normalizeTokens(task.expectedContent)) >= 0.6
+      wordOverlap(contentWords(r.content), contentWords(task.expectedContent)) >= 0.6
     );
     // Primary utility in [0, 1]: recall hit is mandatory (0.7), clean signal without sludge/dupes is 0.3
     const cleanliness = Math.max(0, 1 - 0.35 * sludgeCount - 0.25 * dupPairs);
@@ -177,9 +184,9 @@ async function main() {
     const recallTasks = [];
     const seenTok = [];
     for (const row of rawRecall) {
-      const toks = AgentMemoryModel._normalizeTokens(row.content);
+      const toks = contentWords(row.content);
       if (toks.size < 5) continue;
-      if (seenTok.some(prev => AgentMemoryModel._jaccard(prev, toks) >= 0.45)) continue;
+      if (seenTok.some(prev => wordOverlap(prev, toks) >= 0.45)) continue;
       const query = buildRecallQueryFromRow(row);
       if (AgentMemoryModel.queryTerms(query).length < 3) continue;
       seenTok.push(toks);

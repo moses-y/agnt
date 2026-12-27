@@ -11,7 +11,7 @@ const all=(sql,params=[])=>new Promise((resolve,reject)=>database.all(sql,params
 const schema=['schemaCore.js','schemaFeatures.js'].map((f)=>fs.readFileSync(new URL('../../models/database/'+f,import.meta.url),'utf8')).join('\n');
 for(const table of ['agent_memory','agent_executions','agent_tool_executions']) await run(schema.match(new RegExp('CREATE TABLE IF NOT EXISTS '+table+' \\([\\s\\S]*?\\)`'))[0].slice(0,-1));
 await run('CREATE TABLE agents(id TEXT PRIMARY KEY,name TEXT,status TEXT,created_by TEXT)');
-for(const column of ['content_shape TEXT','occurrence_count INTEGER DEFAULT 1','last_seen_at TEXT']) await run('ALTER TABLE agent_memory ADD COLUMN '+column);
+for(const column of ['content_shape TEXT','occurrence_count INTEGER DEFAULT 1','last_seen_at TEXT','superseded_by TEXT','superseded_at TEXT']) await run('ALTER TABLE agent_memory ADD COLUMN '+column);
 await run('CREATE VIRTUAL TABLE agent_memory_fts USING fts5(doc_id UNINDEXED,content)');
 await run('CREATE TRIGGER memory_insert AFTER INSERT ON agent_memory BEGIN INSERT INTO agent_memory_fts(doc_id,content) VALUES(new.id,new.content); END');
 const { TOOLS }=await import('./tools.js');
@@ -61,6 +61,18 @@ describe('real memory tool handlers and trace receipts',()=>{
   it('supports an explicit preference quoted from the real user request',async()=>{
     const result=await invoke('save_agent_memory',{memory_type:'preference',content:'User prefers compact reports',user_statement:'I prefer compact reports'},{...context,latestUserMessage:'I prefer compact reports please'});
     expect(result.success).toBe(true);
+  });
+  it('offers similar memories on save and retires one only when asked',async()=>{
+    const say=(text,extra={})=>invoke('save_agent_memory',{memory_type:'preference',content:text,user_statement:text,...extra},{...context,latestUserMessage:text});
+    const old=await say('Weekly summary charts use the teal palette');
+    const current=await say('Weekly summary charts use the amber palette');
+    expect(current.similar_memories.map(m=>m.id)).toContain(old.id);
+    const active=async()=>(await invoke('get_agent_memories',{query:'summary charts palette'})).memories.map(m=>m.id);
+    expect(await active()).toEqual(expect.arrayContaining([old.id,current.id]));
+    const repeated=await say('Weekly summary charts use the amber palette',{supersedes:[old.id]});
+    expect(repeated).toMatchObject({success:true,id:current.id,superseded:[old.id]});
+    expect(await active()).toEqual([current.id]);
+    expect((await say('Weekly summary charts use the grey palette',{supersedes:['missing']})).success).toBe(false);
   });
   it('logs reported application using the existing real execution logger',async()=>{
     const executionId='episode-2',evidenceId='inspect-call';

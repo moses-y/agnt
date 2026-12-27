@@ -15,6 +15,7 @@ await run('CREATE TABLE agents(id TEXT PRIMARY KEY, name TEXT, status TEXT, crea
 await run('ALTER TABLE agent_memory ADD COLUMN content_shape TEXT');
 await run('ALTER TABLE agent_memory ADD COLUMN occurrence_count INTEGER DEFAULT 1');
 await run('ALTER TABLE agent_memory ADD COLUMN last_seen_at TEXT');
+for (const column of ['superseded_by TEXT', 'superseded_at TEXT']) await run('ALTER TABLE agent_memory ADD COLUMN ' + column);
 // FTS uses the production column contract and tokenizer; no application DB import.
 await run('CREATE VIRTUAL TABLE agent_memory_fts USING fts5(doc_id UNINDEXED, content, user_id UNINDEXED, agent_id UNINDEXED, memory_type UNINDEXED, created_at UNINDEXED, updated_at UNINDEXED, tokenize="unicode61")');
 await run(`CREATE TRIGGER memory_insert AFTER INSERT ON agent_memory BEGIN INSERT INTO agent_memory_fts(doc_id, content, user_id, agent_id, memory_type, created_at, updated_at) VALUES(new.id, new.content, new.user_id, new.agent_id, new.memory_type, new.created_at, new.updated_at); END`);

@@ -6,9 +6,25 @@ import { memoryShape, isAutoExtractedMemoryType, AUTO_EXTRACTED_MEMORY_TYPES } f
 import {
   contentTokens,
   isNearDuplicate,
+  similarity,
   buildMatchQuery,
   CANDIDATE_LIMIT,
 } from '../utils/shared/memorySimilarity.js';
+import {
+  USER_MEMORY_TYPES,
+  promptTerms,
+  termWeight,
+  commonTermLimit,
+  memoryBody,
+  scoreMemories,
+  strongMatches,
+  selectMemories,
+} from '../utils/shared/memoryRanking.js';
+
+/** Rows loaded in full for final ranking, per pool. */
+const RANKING_WINDOW = 60;
+/** Memories one write may replace. */
+const MAX_SUPERSEDED_PER_WRITE = 10;
 
 /**
  * AgentMemoryModel — CRUD for the agent_memory table.
@@ -54,9 +70,72 @@ class AgentMemoryModel {
    * discarding something the user asked to remember is far worse than keeping
    * a redundant row. See AUTO_EXTRACTED_MEMORY_TYPES.
    *
+   * `supersedes` lists memories this one replaces. They are checked before the
+   * write and retired after it, so a failure can leave both rows active but
+   * never neither. They stay stored and readable by id.
+   *
    * @returns {Promise<string>} the id of the new OR the matched existing row.
    */
-  static async create({ agentId, userId, memoryType, content, sourceConversationId, lesson }) {
+  static async create({ supersedes, ...write }) {
+    if (supersedes === undefined || (Array.isArray(supersedes) && supersedes.length === 0)) return this._insert(write);
+    const replaced = await this._supersedable(supersedes, write);
+    // A repeated save that only adds `supersedes` reuses the row it already wrote.
+    const existing = await this._findActiveCopy(write);
+    if (existing && replaced.includes(existing)) throw new Error('A memory cannot supersede itself');
+    const id = existing || await this._insert(write);
+    if (replaced.includes(id)) throw new Error('A memory cannot supersede itself');
+    await this._retire(replaced, id, write.userId);
+    return id;
+  }
+
+  /** The requested ids, once every one is confirmed to be a memory this write may replace. */
+  static async _supersedable(ids, { userId, agentId }) {
+    if (!Array.isArray(ids) || ids.length > MAX_SUPERSEDED_PER_WRITE || ids.some(id => typeof id !== 'string' || !id.trim())) {
+      throw new Error(`supersedes must list 1-${MAX_SUPERSEDED_PER_WRITE} memory ids`);
+    }
+    const unique = [...new Set(ids.map(id => id.trim()))];
+    const { where, params } = this.scope({ userId, agentId });
+    const rows = await this._all(
+      `SELECT m.id FROM agent_memory m WHERE ${where.join(' AND ')} AND m.id IN (${unique.map(() => '?').join(',')})`,
+      [...params, ...unique]);
+    const found = new Set(rows.map(row => row.id));
+    const missing = unique.filter(id => !found.has(id));
+    if (missing.length) throw new Error(`Memory to supersede not found: ${missing.join(', ')}`);
+    return unique;
+  }
+
+  static async _findActiveCopy({ userId, agentId, memoryType, content }) {
+    const [row] = await this._all(
+      `SELECT id FROM agent_memory WHERE user_id = ? AND agent_id = ? AND memory_type = ? AND content = ? AND superseded_by IS NULL LIMIT 1`,
+      [userId, agentId, memoryType, content]);
+    return row?.id || null;
+  }
+
+  static _retire(ids, replacementId, userId) {
+    return new Promise((resolve, reject) => db.run(
+      `UPDATE agent_memory SET superseded_by = ?, superseded_at = ?
+       WHERE user_id = ? AND superseded_by IS NULL AND id IN (${ids.map(() => '?').join(',')})`,
+      [replacementId, new Date().toISOString(), userId, ...ids],
+      function (err) { return err ? reject(err) : resolve(this.changes); }));
+  }
+
+  /**
+   * Active user memories worded closely enough to `content` that it may
+   * replace one of them. A suggestion only: similar wording can also describe
+   * two different things, so nothing is retired on the strength of this.
+   */
+  static async findPossibleConflicts({ userId, agentId, content, excludeId, limit = 3 }) {
+    const body = memoryBody(content);
+    const tokens = contentTokens(body);
+    if (!tokens.size) return [];
+    const rows = await this._gather({ userId, agentId, terms: promptTerms(body), pool: 'user' });
+    return scoreMemories(rows, [])
+      .map(item => item.row)
+      .filter(row => row.id !== excludeId && similarity(tokens, contentTokens(memoryBody(row.content))).containment >= 0.5)
+      .slice(0, limit);
+  }
+
+  static async _insert({ agentId, userId, memoryType, content, sourceConversationId, lesson }) {
     if (agentId === 'orchestrator') {
       await this._ensureOrchestratorAgent(userId);
     }
@@ -412,103 +491,76 @@ class AgentMemoryModel {
     return { where, params };
   }
 
-  static PROMPT_TYPE_BOOST = Object.freeze({
-    correction: 2.0,
-    preference: 1.5,
-    fact: 1.25,
-    decision: 1.25,
-    context: 0.75,
-  });
-
-  static _normalizeTokens(text) {
-    return new Set(
-      String(text || '')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter(w => w.length >= 3)
-    );
+  static _all(sql, params = []) {
+    return new Promise((resolve, reject) => db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || []))));
   }
 
-  static _jaccard(a, b) {
-    if (!a.size || !b.size) return 0;
-    let inter = 0;
-    for (const w of a) if (b.has(w)) inter++;
-    const union = a.size + b.size - inter;
-    return union > 0 ? inter / union : 0;
+  /** The subject words of a request. See utils/shared/memoryRanking.js. */
+  static promptTerms(query) {
+    return promptTerms(query);
   }
 
-  static rankPromptInjectionCandidates(rows, terms, limit = 5) {
-    const coverage = row => {
-      const text = String(row.content).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-      return terms.filter(term => {
-        const phrase = term.replace(/["*]/g, '');
-        return (' ' + text).includes(' ' + phrase);
-      }).length;
-    };
-    const minCoverage = terms.length >= 4 ? Math.max(3, Math.ceil(terms.length * 0.5)) : terms.length >= 2 ? 2 : 1;
-    const scored = [];
-    let maxCov = 0;
-    for (const row of rows) {
-      const cov = coverage(row);
-      if (cov < minCoverage) continue;
-      const tokens = this._normalizeTokens(row.content);
-      const len = String(row.content || '').length;
-      // Reject sprawling session dumps (>600 chars) that incidentally contain a few common words
-      if (len > 600 && cov / Math.log2(tokens.size + 2) < 0.55) continue;
-      if (cov > maxCov) maxCov = cov;
-      const boost = this.PROMPT_TYPE_BOOST[row.memory_type] ?? 0.5;
-      scored.push({ row, cov, boost, tokens });
-    }
-    const relFloor = Math.max(minCoverage, Math.ceil(maxCov * 0.65));
-    const filtered = scored.filter(item => item.cov >= relFloor);
-    filtered.sort((a, b) =>
-      (b.cov + b.boost) - (a.cov + a.boost)
-      || b.cov - a.cov
-      || a.row._rank - b.row._rank
-      || a.row.id.localeCompare(b.row.id)
-    );
-    const selected = [];
-    const selectedTokens = [];
-    for (const item of filtered) {
-      if (selectedTokens.some(prev => this._jaccard(prev, item.tokens) >= 0.75)) continue;
-      selected.push(item.row);
-      selectedTokens.push(item.tokens);
-      if (selected.length >= limit) break;
-    }
-    return selected;
-  }
-
-  static async searchRelevant({ userId, agentId, query, memoryType, limit = 5, promptInjection = false }) {
-    const { where, params } = this.scope({ userId, agentId, memoryType });
-    // Every memory type stays eligible: a saved lesson is stored as a pattern or
-    // tool insight, and dropping those types would stop lessons reaching later runs.
-    if (promptInjection && !memoryType) {
-      where.push(`COALESCE(m.relevance_score, 1.0) > 0.25`);
-    }
-    const terms = this.queryTerms(query);
+  /**
+   * Active rows of one pool that match any term, each carrying the weight of
+   * every term it matched. Pools are read separately so the size of one never
+   * decides what is seen of the other.
+   *
+   * `skipCommon` ignores terms too widespread to identify a memory. Otherwise
+   * such a term contributes its newest matches at a low weight.
+   */
+  static async _gather({ userId, agentId, memoryType, terms, pool, minRelevance, skipCommon = false }) {
     if (!terms.length) return [];
-    const fetchLimit = promptInjection ? 80 : 50;
-    const rows = await new Promise((resolve, reject) => db.all(
-      `SELECT m.*, bm25(agent_memory_fts) AS _rank FROM agent_memory_fts
-       JOIN agent_memory m ON m.id = agent_memory_fts.doc_id
-       WHERE agent_memory_fts MATCH ? AND ${where.join(' AND ')}
-       ORDER BY _rank, m.id LIMIT ?`, [terms.join(' OR '), ...params, fetchLimit],
-      (err, rows) => err ? reject(err) : resolve(rows || [])));
-    const maxLimit = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 5));
-    if (promptInjection) {
-      return this.rankPromptInjectionCandidates(rows, terms, maxLimit);
+    const { where, params } = this.scope({ userId, agentId, memoryType });
+    where.push('m.superseded_by IS NULL');
+    if (pool) {
+      where.push(`m.memory_type ${pool === 'user' ? '' : 'NOT '}IN (${USER_MEMORY_TYPES.map(() => '?').join(',')})`);
+      params.push(...USER_MEMORY_TYPES);
     }
-    const coverage = row => {
-      const text = String(row.content).toLowerCase().replace(/[^a-z0-9]+/g, ' ');
-      return terms.filter(term => {
-        const phrase = term.replace(/["*]/g, '');
-        return (' ' + text).includes(' ' + phrase);
-      }).length;
-    };
-    return rows.sort((a, b) => coverage(b) - coverage(a) || a._rank - b._rank || a.id.localeCompare(b.id))
-      .slice(0, maxLimit);
+    if (minRelevance !== undefined) { where.push('COALESCE(m.relevance_score, 1.0) > ?'); params.push(minRelevance); }
+    const filter = where.join(' AND ');
+    const [{ total }] = await this._all(`SELECT COUNT(*) AS total FROM agent_memory m WHERE ${filter}`, params);
+    const limit = commonTermLimit(total);
+    const hits = new Map();
+    await Promise.all(terms.map(async (term) => {
+      const matches = await this._all(
+        `SELECT m.id FROM agent_memory_fts JOIN agent_memory m ON m.id = agent_memory_fts.doc_id
+         WHERE agent_memory_fts MATCH ? AND ${filter}
+         ORDER BY agent_memory_fts.rowid DESC LIMIT ?`, [term, ...params, limit + 1]);
+      if (skipCommon && matches.length > limit) return;
+      const weight = termWeight(matches.length, total);
+      for (const { id } of matches) {
+        if (!hits.has(id)) hits.set(id, new Map());
+        hits.get(id).set(term, weight);
+      }
+    }));
+    const strength = id => [...hits.get(id).values()].reduce((sum, weight) => sum + weight, 0);
+    const ids = [...hits.keys()].sort((x, y) => strength(y) - strength(x) || x.localeCompare(y)).slice(0, RANKING_WINDOW);
+    if (!ids.length) return [];
+    const rows = await this._all(`SELECT m.* FROM agent_memory m WHERE m.id IN (${ids.map(() => '?').join(',')})`, ids);
+    return rows.map(row => ({ ...row, _hits: hits.get(row.id) }));
+  }
+
+  /** Ranks candidate rows and returns those strong enough to add to a prompt. */
+  static rankPromptInjectionCandidates(rows, terms, limit = 5) {
+    return selectMemories(strongMatches(scoreMemories(rows, terms), terms.length), limit, { collapseRestated: true });
+  }
+
+  /**
+   * Active memories matching a query, best first. `promptInjection` returns
+   * only strong matches, and nothing when there are none.
+   */
+  static async searchRelevant({ userId, agentId, query, memoryType, limit = 5, promptInjection = false }) {
+    this.scope({ userId, agentId, memoryType });
+    const terms = promptInjection ? promptTerms(query) : this.queryTerms(query);
+    if (!terms.length) return [];
+    const maxLimit = Math.max(1, Math.min(50, Number.isFinite(limit) ? Math.floor(limit) : 5));
+    const request = { userId, agentId, memoryType, terms, skipCommon: promptInjection, minRelevance: promptInjection && !memoryType ? 0.25 : undefined };
+    const pools = await Promise.all((memoryType ? [undefined] : ['user', 'notes']).map(pool => this._gather({ ...request, pool })));
+    const rows = pools.flat();
+    const selected = promptInjection
+      ? this.rankPromptInjectionCandidates(rows, terms, maxLimit)
+      : selectMemories(scoreMemories(rows, terms), maxLimit);
+    return selected.map(({ _hits, ...row }) => row);
   }
 
   static findRelevant(agentId, userId, query, limit = 10) {
@@ -517,7 +569,9 @@ class AgentMemoryModel {
 
   static async findAuthorized({ userId, agentId, memoryId, memoryType, limit = 30 }) {
     const { where, params } = this.scope({ userId, agentId, memoryType });
+    // An exact id still reads a replaced memory; a listing shows current ones.
     if (memoryId) { where.push('m.id = ?'); params.push(memoryId); }
+    else where.push('m.superseded_by IS NULL');
     return new Promise((resolve, reject) => db.all(
       `SELECT m.* FROM agent_memory m WHERE ${where.join(' AND ')}
        ORDER BY m.updated_at DESC, m.id LIMIT ?`,

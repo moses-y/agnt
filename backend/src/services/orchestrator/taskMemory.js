@@ -15,8 +15,8 @@ export async function injectTaskMemory(messages, context) {
   const current = messages[index];
   const currentText = context.latestUserMessage || userMessageText(current);
   let query = currentText;
-  if (AgentMemoryModel.queryTerms(query).length < 3) {
-    const previous = messages.slice(0, index).reverse().find(message => message.role === 'user' && AgentMemoryModel.queryTerms(userMessageText(message)).length >= 3);
+  if (AgentMemoryModel.promptTerms(query).length < 3) {
+    const previous = messages.slice(0, index).reverse().find(message => message.role === 'user' && AgentMemoryModel.promptTerms(userMessageText(message)).length >= 3);
     if (previous) query += '\n' + userMessageText(previous).slice(0, 2000);
   }
   try {

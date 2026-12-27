@@ -34,6 +34,17 @@ function migratePart1(ctx) {
         }
       });
 
+      // Migration: replaced memories. A memory that another one replaces keeps
+      // its row and points at the replacement; retrieval reads rows where
+      // superseded_by is NULL, so existing rows need no backfill.
+      for (const column of ['superseded_by TEXT', 'superseded_at TEXT']) {
+        db.run(`ALTER TABLE agent_memory ADD COLUMN ${column}`, (err) => {
+          if (err && !err.message.includes('duplicate column name')) {
+            console.error(`Error adding ${column} column to agent_memory:`, err);
+          }
+        });
+      }
+
       // Migration: durable prompt-prefix state (2026-08-01).
       // The frozen system-prompt sections, tool ordering and eviction
       // watermark lived only in ConversationManager's in-memory Map, so every
