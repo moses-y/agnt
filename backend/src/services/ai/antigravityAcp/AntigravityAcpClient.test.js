@@ -208,6 +208,21 @@ describe('AntigravityAcpClient', () => {
     expect(methods().filter((method) => method === 'session/new')).toHaveLength(1);
   });
 
+  it('reports the context size of every request in a tool loop, not the turn total', async () => {
+    const messages = [{ role: 'user', content: 'TOOL lookup {"q":"neon"}' }];
+    const first = await drain(await client.chat.completions.create({ model: 'gemini-4-neon', stream: true, messages, tools: [TOOL('lookup')] }));
+    expect(first.finishReason).toBe('tool_calls');
+    expect(first.usage.total_tokens).toBe(110);
+
+    const second = await client.chat.completions.create({
+      model: 'gemini-4-neon', tools: [TOOL('lookup')],
+      messages: [...messages, { role: 'assistant', content: 'Checking. ', tool_calls: first.toolCalls }, { role: 'tool', tool_call_id: first.toolCalls[0].id, content: 'A' }],
+    });
+    expect(second.usage.prompt_tokens).toBeGreaterThan(100);
+    expect(second.usage.prompt_tokens).toBeLessThanOrEqual(120);
+    expect(first.usage.completion_tokens + second.usage.completion_tokens).toBe(30);
+  });
+
   it('sends a screenshot that follows the tool result along with that result', async () => {
     const messages = [{ role: 'user', content: 'TOOL computer_use {}' }];
     const first = await drain(await client.chat.completions.create({ model: 'gemini-4-neon', stream: true, messages, tools: [TOOL('computer_use')] }));

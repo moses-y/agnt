@@ -27,7 +27,7 @@ import {
   renderTurn,
   renderFollowing,
   imageBlocksOf,
-  toOpenAiUsage,
+  TurnUsage,
   resolveModelSelection,
   RELAY_SERVER_NAME,
   relayToolNameOf,
@@ -150,6 +150,8 @@ class AgySession {
     this.mcpTools = [];
     this.toolPlan = planToolList([]);
     this.turn = null;
+    /** Size of the session's context after its last model call. */
+    this.contextTokens = 0;
     /** What the session holds, as historySync skeletons; set when a turn ends cleanly. */
     this.sync = null;
     this.alive = false;
@@ -348,6 +350,7 @@ class ModelTurn {
     this.thoughtCount = 0;
     // Text streamed since AGNT's last request: the assistant message AGNT will record.
     this.replyText = '';
+    this.usage = new TurnUsage(session.contextTokens);
     // Message text that may be agy's usage notice, kept off the stream until known.
     this.heldText = null;
     this.lastActivity = Date.now();
@@ -399,6 +402,7 @@ class ModelTurn {
       }
       this.replyText += event.text;
     }
+    if (event.type === 'content' || event.type === 'reasoning') this.usage.onOutput(event.text);
     if (this.sink) this.sink.push(event);
     else this.buffer.push(event);
   }
@@ -469,6 +473,8 @@ class ModelTurn {
       // agy sends each thought as one finished sentence, seconds apart.
       const text = update.content.text;
       this.#emit({ type: 'reasoning', text: this.thoughtCount++ ? `\n\n${text}` : text });
+    } else if (kind === 'usage_update') {
+      this.usage.onCall(update.used);
     } else if (kind === 'tool_call') {
       const relayName = relayToolNameOf(update);
       if (relayName) this.#emit({ type: 'status', text: `Antigravity: calling ${relayName}…` });
@@ -498,7 +504,9 @@ class ModelTurn {
         this.cancel('held tool call timed out');
       }, HELD_CALL_TIMEOUT_MS);
       timer.unref?.();
-      this.pendingCalls.set(id, { id, name, argumentsJson: JSON.stringify(args ?? {}), resolve, timer, emitted: false });
+      const argumentsJson = JSON.stringify(args ?? {});
+      this.usage.onOutput(argumentsJson);
+      this.pendingCalls.set(id, { id, name, argumentsJson, resolve, timer, emitted: false });
       turnsByCallId.set(id, this);
       this.status = 'awaiting_tool';
       if (!this.batchTimer) this.batchTimer = setTimeout(() => this.#flushToolCalls(), BATCH_WINDOW_MS);
@@ -515,7 +523,7 @@ class ModelTurn {
       call.emitted = true;
       sink.push({ type: 'tool_call', id: call.id, name: call.name, arguments: call.argumentsJson });
     }
-    sink.push({ type: 'done', finishReason: 'tool_calls' });
+    sink.push({ type: 'done', finishReason: 'tool_calls', usage: this.usage.forToolCalls() });
   }
 
   #settleCall(id, result) {
@@ -596,7 +604,7 @@ class ModelTurn {
     }
     if (!this.cancelReason) {
       const finishReason = { end_turn: 'stop', max_tokens: 'length', max_turn_requests: 'length', refusal: 'content_filter' }[result?.stopReason] || 'stop';
-      this.#emit({ type: 'done', finishReason, usage: toOpenAiUsage(result?.usage) });
+      this.#emit({ type: 'done', finishReason, usage: this.usage.forTurnEnd(result?.usage) });
       this.endedCleanly = result?.stopReason === 'end_turn';
     }
     this.#finish();
@@ -635,6 +643,7 @@ class ModelTurn {
     }
     this.pendingCalls.clear();
     const clean = this.endedCleanly && !this.cancelReason;
+    this.session.contextTokens = this.usage.heldTokens;
     this.session.release(this, {
       clean,
       sync: clean ? { skeletons: [...this.conversation.map(skeletonOf), skeletonOf({ role: 'assistant', content: this.replyText })], outstanding: [] } : null,

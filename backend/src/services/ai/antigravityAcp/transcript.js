@@ -285,6 +285,73 @@ export function toOpenAiUsage(usage) {
   };
 }
 
+const CHARS_PER_TOKEN = 4;
+
+/**
+ * Usage for each AGNT request within one agy turn.
+ *
+ * agy totals a turn only when it ends, over all its model calls. Before that it
+ * sends the size of each finished model call (prompt plus output). A turn that
+ * paused for tools therefore reports, per request, the real context size, and
+ * leaves the turn's remaining output and cached tokens to the last request.
+ */
+export class TurnUsage {
+  /** @param {number} [heldTokens] context the session already held, which agy can read from cache */
+  constructor(heldTokens = 0) {
+    this.heldTokens = heldTokens;
+    this.callTokens = 0;
+    this.outputChars = 0;
+    this.reported = null;
+  }
+
+  /** agy finished a model call of `used` tokens. */
+  onCall(used) {
+    const tokens = Number(used);
+    if (tokens > 0) this.callTokens = tokens;
+  }
+
+  onOutput(text) {
+    this.outputChars += text.length;
+  }
+
+  /** Usage for a request that ends in tool calls; undefined when agy sent no size for it. */
+  forToolCalls() {
+    const round = this.#closeRound();
+    if (!round) return undefined;
+    this.reported ??= { output: 0, cached: 0 };
+    this.reported.output += round.output;
+    this.reported.cached += round.cached;
+    return toOpenAiUsage({ inputTokens: round.prompt - round.cached, cachedReadTokens: round.cached, outputTokens: round.output });
+  }
+
+  /** Usage for the request that ends the turn, given agy's total for the turn. */
+  forTurnEnd(turnTotal) {
+    const round = this.#closeRound();
+    if (!this.reported) return toOpenAiUsage(turnTotal);
+    if (!round) return undefined;
+    const remaining = (total, reported) => Math.max(0, (Number(total) || 0) - reported);
+    const cached = turnTotal ? Math.min(round.prompt, remaining(turnTotal.cachedReadTokens, this.reported.cached)) : round.cached;
+    return toOpenAiUsage({
+      inputTokens: round.prompt - cached,
+      cachedReadTokens: cached,
+      outputTokens: turnTotal ? remaining(turnTotal.outputTokens, this.reported.output) : round.output,
+      thoughtTokens: turnTotal?.thoughtTokens,
+    });
+  }
+
+  #closeRound() {
+    const total = this.callTokens;
+    const output = Math.min(total, Math.ceil(this.outputChars / CHARS_PER_TOKEN));
+    this.callTokens = 0;
+    this.outputChars = 0;
+    if (!total) return null;
+    const prompt = total - output;
+    const cached = Math.min(prompt, this.heldTokens);
+    this.heldTokens = total;
+    return { prompt, output, cached };
+  }
+}
+
 const THOUGHT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh']);
 
 /**

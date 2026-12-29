@@ -11,6 +11,7 @@ import {
   renderTurn,
   renderFollowing,
   toOpenAiUsage,
+  TurnUsage,
   resolveModelSelection,
   relayToolNameOf,
   toolCallLabel,
@@ -232,6 +233,39 @@ describe('renderTurn', () => {
 describe('renderFollowing', () => {
   it('joins the text of messages appended after tool results', () => {
     expect(renderFollowing([{ role: 'user', content: 'a' }, { role: 'user', content: [{ type: 'text', text: 'b' }] }])).toBe('a\n\nb');
+  });
+});
+
+describe('TurnUsage', () => {
+  // Sizes and total captured from agy 1.5.27: two tool calls, then the answer.
+  const TOTAL = { inputTokens: 15659, outputTokens: 191, cachedReadTokens: 17861, thoughtTokens: 113, totalTokens: 33711 };
+
+  it('gives each request its own context size and keeps the output total', () => {
+    const usage = new TurnUsage();
+    usage.onCall(11048);
+    const first = usage.forToolCalls();
+    usage.onCall(11250);
+    const second = usage.forToolCalls();
+    usage.onCall(11413);
+    const last = usage.forTurnEnd(TOTAL);
+    expect([first, second, last].map((round) => round.prompt_tokens)).toEqual([11048, 11250, 11413]);
+    expect(first.completion_tokens + second.completion_tokens + last.completion_tokens).toBe(191);
+    const cached = [first, second, last].map((round) => round.prompt_tokens_details.cached_tokens);
+    expect(cached.reduce((sum, tokens) => sum + tokens)).toBe(17861);
+  });
+
+  it('uses the exact turn total when the turn never paused for a tool', () => {
+    const usage = new TurnUsage();
+    usage.onCall(33711);
+    expect(usage.forTurnEnd(TOTAL)).toEqual(toOpenAiUsage(TOTAL));
+  });
+
+  it('reports nothing for a tool round agy sent no size for, and leaves the total to the end', () => {
+    const usage = new TurnUsage();
+    usage.onCall(0);
+    expect(usage.forToolCalls()).toBeUndefined();
+    expect(usage.forTurnEnd(TOTAL)).toEqual(toOpenAiUsage(TOTAL));
+    expect(new TurnUsage().forTurnEnd(undefined)).toBeUndefined();
   });
 });
 

@@ -39,6 +39,9 @@ const update = (sessionId, payload) => send({ jsonrpc: '2.0', method: 'session/u
 const say = (sessionId, text) => update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
 const think = (sessionId, text) => update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text } });
 
+/** The size of one finished model call, as agy sends it before the tool calls or the end of the turn. */
+const callSize = (sessionId, used) => update(sessionId, { sessionUpdate: 'usage_update', used, size: 1048576 });
+
 function startMcp(server) {
   const env = { ...process.env };
   for (const { name, value } of server.env || []) env[name] = value;
@@ -179,11 +182,13 @@ async function runPrompt(session, text) {
   if (directive === 'TOOL') {
     const [name, ...json] = rest;
     say(session.id, 'Checking. ');
+    callSize(session.id, 110);
     const result = await callTool(session, name, JSON.parse(json.join(' ') || '{}'));
     if (session.cancelled) return { stopReason: 'cancelled' };
     const images = (result?.content || []).filter((part) => part.type === 'image').map((part) => part.mimeType);
     say(session.id, `RESULT: ${result?.content?.[0]?.text ?? 'none'}${result?.isError ? ' (error)' : ''}${images.length ? ` [images: ${images.join(',')}]` : ''}`);
-    return { stopReason: 'end_turn', usage: { inputTokens: 200, outputTokens: 30, cachedReadTokens: 0, thoughtTokens: 0, totalTokens: 230 } };
+    callSize(session.id, 120);
+    return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 30, cachedReadTokens: 100, thoughtTokens: 0, totalTokens: 230 } };
   }
   if (directive === 'TWO_TOOLS') {
     const first = await callTool(session, rest[0], {});
