@@ -1,4 +1,5 @@
 import db from '../models/database/index.js';
+import AgentExecutionModel from '../models/AgentExecutionModel.js';
 import { safeTruncate } from '../utils/safeTruncate.js';
 import { sanitizeFtsQuery } from '../utils/shared/ftsQuery.js';
 
@@ -593,6 +594,7 @@ async function listRecent({ userId, days = 7, kind, limit = 100 }) {
 
 /**
  * Fetch full detail for a single trace (agent_executions row + its tool calls).
+ * Oversized inputs and outputs come back as a note with their size.
  */
 async function getTrace({ executionId, userId }) {
   const exec = await dbGet(
@@ -600,11 +602,7 @@ async function getTrace({ executionId, userId }) {
     [executionId, userId]
   );
   if (!exec) return null;
-  const toolCalls = await dbAll(
-    `SELECT id, tool_name, tool_call_id, start_time, end_time, status, input, output, error, credits_used
-     FROM agent_tool_executions WHERE execution_id = ? ORDER BY start_time ASC`,
-    [executionId]
-  );
+  const toolCalls = await AgentExecutionModel.listToolExecutions(executionId);
   // Parse JSON tool args/outputs lazily — leave as strings if parse fails.
   for (const tc of toolCalls) {
     try { if (tc.input) tc.input = JSON.parse(tc.input); } catch (_) { /* keep string */ }

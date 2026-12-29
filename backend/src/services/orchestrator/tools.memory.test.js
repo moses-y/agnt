@@ -10,13 +10,15 @@ const run=(sql,params=[])=>new Promise((resolve,reject)=>database.run(sql,params
 const all=(sql,params=[])=>new Promise((resolve,reject)=>database.all(sql,params,(error,rows)=>error?reject(error):resolve(rows)));
 const schema=['schemaCore.js','schemaFeatures.js'].map((f)=>fs.readFileSync(new URL('../../models/database/'+f,import.meta.url),'utf8')).join('\n');
 for(const table of ['agent_memory','agent_executions','agent_tool_executions']) await run(schema.match(new RegExp('CREATE TABLE IF NOT EXISTS '+table+' \\([\\s\\S]*?\\)`'))[0].slice(0,-1));
+for(const column of ['input_tokens INTEGER DEFAULT 0','output_tokens INTEGER DEFAULT 0']) await run('ALTER TABLE agent_tool_executions ADD COLUMN '+column);
 await run('CREATE TABLE agents(id TEXT PRIMARY KEY,name TEXT,status TEXT,created_by TEXT)');
 for(const column of ['content_shape TEXT','occurrence_count INTEGER DEFAULT 1','last_seen_at TEXT','superseded_by TEXT','superseded_at TEXT']) await run('ALTER TABLE agent_memory ADD COLUMN '+column);
 await run('CREATE VIRTUAL TABLE agent_memory_fts USING fts5(doc_id UNINDEXED,content)');
 await run('CREATE TRIGGER memory_insert AFTER INSERT ON agent_memory BEGIN INSERT INTO agent_memory_fts(doc_id,content) VALUES(new.id,new.content); END');
 const { TOOLS }=await import('./tools.js');
 const { injectTaskMemory }=await import('./taskMemory.js');
-const { default: Executions }=await import('../../models/AgentExecutionModel.js');
+const { default: Executions, payloadSizeLimit, MAX_RUN_PAYLOAD_BYTES, MAX_RECORDED_OUTPUT_CHARS }=await import('../../models/AgentExecutionModel.js');
+const { runToolCall }=await import('./codeToolCalls.js');
 const { default: MemorySearch }=await import('../MemorySearchService.js');
 const { DEFAULT_TOOLS }=await import('./toolSelector.js');
 const { AGENT_DEFAULT_TOOLS }=await import('./chatConfigs.js');
@@ -26,6 +28,49 @@ const invoke=async(name,args,ctx=context)=>JSON.parse(await TOOLS[name].execute(
 const lesson={when:'Checking packaged native architecture',action:'Inspect CPU headers before claiming release compatibility',boundary:'This is not a launch test',evidence:'Packaged binary target differed from host'};
 let memoryId;
 afterAll(()=>new Promise(resolve=>database.close(resolve)));
+describe('run traces stay within a fixed size',()=>{
+  const newRun=(id)=>run('INSERT INTO agent_executions(id,user_id,status) VALUES(?,?,?)',[id,'u1','running']);
+  const storeRaw=(id,runId,name,output)=>run('INSERT INTO agent_tool_executions(id,execution_id,tool_name,status,input,output) VALUES(?,?,?,?,?,?)',[id,runId,name,'completed','{}',output]);
+  it('does not grow when a run keeps tracing itself',async()=>{
+    await newRun('self-trace');
+    await storeRaw('first','self-trace','execute_shell_command',JSON.stringify({success:true,stdout:'x'.repeat(600_000)}));
+    const traceItself=()=>runToolCall({toolName:'get_trace',args:{execution_id:'self-trace'},userId:'u1',parentExecutionId:'self-trace',
+      run:()=>TOOLS.get_trace.execute({execution_id:'self-trace'},'fixture',{...context,executionId:'self-trace'})});
+    const sizes=[];
+    for(let i=0;i<12;i++) {
+      const result=await traceItself();
+      expect(result.success).toBe(true);
+      expect(result.trace.toolExecutions).toHaveLength(i+2);
+      sizes.push(JSON.stringify(result).length);
+    }
+    expect(Math.max(...sizes)).toBeLessThan(MAX_RUN_PAYLOAD_BYTES*1.5);
+    const [{total}]=await all("SELECT SUM(octet_length(output)) total FROM agent_tool_executions WHERE execution_id='self-trace'");
+    expect(total).toBeLessThan(13*(MAX_RECORDED_OUTPUT_CHARS+1000));
+  });
+  it('reads a run that already holds oversized output, and says what it left out',async()=>{
+    await newRun('oversized');
+    await storeRaw('huge','oversized','get_trace',JSON.stringify('y'.repeat(20_000_000)));
+    await storeRaw('small','oversized','web_search',JSON.stringify({hits:1}));
+    const trace=await MemorySearch.getTrace({executionId:'oversized',userId:'u1'});
+    const byId=Object.fromEntries(trace.toolExecutions.map(t=>[t.id,t]));
+    expect(byId.small.output).toEqual({hits:1});
+    expect(byId.huge.output).toMatchObject({omitted:true,bytes:20_000_002});
+  });
+  it('records an oversized output as its verdict and first part, and returns it whole to the caller',async()=>{
+    await newRun('big-call');
+    const result={success:true,stdout:'z'.repeat(MAX_RECORDED_OUTPUT_CHARS+1)};
+    expect(await runToolCall({toolName:'web_scrape',args:{},userId:'u1',parentExecutionId:'big-call',run:async()=>result})).toEqual(result);
+    const [{output}]=await all("SELECT output FROM agent_tool_executions WHERE execution_id='big-call'");
+    expect(JSON.parse(output)).toMatchObject({success:true,truncated:true});
+    expect(output.length).toBeLessThan(50_000);
+  });
+  it('keeps the smallest values that fit together',()=>{
+    expect(payloadSizeLimit([10,20,30,null,0],{budget:100,largest:100})).toBe(30);
+    expect(payloadSizeLimit([10,20,90],{budget:100,largest:100})).toBe(20);
+    expect(payloadSizeLimit([60,60],{budget:100,largest:100})).toBe(0);
+    expect(payloadSizeLimit([10,500],{budget:1000,largest:100})).toBe(10);
+  });
+});
 describe('real memory tool handlers and trace receipts',()=>{
   it('registers the receipt on default chat and agent tool surfaces',()=>{
     expect(TOOLS.record_memory_use.schema.function.name).toBe('record_memory_use');

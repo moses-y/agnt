@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { READ_ONLY_CAPABILITIES } from './learningContract.js';
 
 const DAY_MS = 86400000;
+/** Larger tool inputs and outputs are left out: evidence is read many runs at a time. */
+const MAX_EVIDENCE_VALUE_BYTES = 256 * 1024;
 
 function stableStringify(value) {
   if (value === null || value === undefined) return 'null';
@@ -58,7 +60,9 @@ export async function extractCapabilityTraces(coordinator, userId, { capability,
 
   const rows = await coordinator.all(
     `SELECT ate.id, ate.execution_id, ate.tool_name, ate.start_time, ate.end_time,
-            ate.status, ate.input, ate.output, ate.error, ae.agent_id, ae.agent_name, ae.model
+            ate.status, ate.error, ae.agent_id, ae.agent_name, ae.model,
+            CASE WHEN octet_length(ate.input) <= ${MAX_EVIDENCE_VALUE_BYTES} THEN ate.input END AS input,
+            CASE WHEN octet_length(ate.output) <= ${MAX_EVIDENCE_VALUE_BYTES} THEN ate.output END AS output
      FROM agent_tool_executions ate
      JOIN agent_executions ae ON ae.id = ate.execution_id
      WHERE ae.user_id = ? AND ate.tool_name = ? AND ate.start_time >= ?

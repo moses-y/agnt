@@ -56,6 +56,22 @@ async function trimConversation(conversationId) {
   }
 }
 
+/**
+ * Keep a conversation's in-memory refs within the same limit as its stored ones:
+ * the newest stay, the oldest go first. The newest is always kept.
+ */
+export function trimPreservedContent(preserved, maxChars = MAX_CONVERSATION_BYTES) {
+  if (!preserved) return preserved;
+  let total = 0;
+  let trimming = false;
+  for (const [index, dataId] of Object.keys(preserved).reverse().entries()) {
+    total += preserved[dataId]?.length || 0;
+    trimming ||= index > 0 && total > maxChars;
+    if (trimming) delete preserved[dataId];
+  }
+  return preserved;
+}
+
 /** One ref, or null. */
 export async function loadDataRef(conversationId, userId, dataId) {
   if (!storable(conversationId, userId) || typeof dataId !== 'string') return null;

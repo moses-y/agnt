@@ -26,6 +26,43 @@ const retryOnBusy = (operation, maxRetries = 3, delay = 100) => {
   });
 };
 
+/** Longest tool output kept on a run's record. The caller still receives the whole result. */
+export const MAX_RECORDED_OUTPUT_CHARS = 1024 * 1024;
+const RECORDED_PREVIEW_CHARS = 20_000;
+/** Tool input and output read back for one run, in total and for one value. */
+export const MAX_RUN_PAYLOAD_BYTES = 4 * 1024 * 1024;
+export const MAX_RUN_VALUE_BYTES = 1024 * 1024;
+
+/** A tool output as stored: whole, or its verdict and first part when it is oversized. */
+function recordedOutput(output) {
+  const json = JSON.stringify(output);
+  if (!json || json.length <= MAX_RECORDED_OUTPUT_CHARS) return json;
+  return JSON.stringify({
+    ...(typeof output?.success === 'boolean' ? { success: output.success } : {}),
+    truncated: true,
+    original_chars: json.length,
+    preview: json.slice(0, RECORDED_PREVIEW_CHARS),
+  });
+}
+
+/** The largest value size at which every value up to that size fits in `budget` together. */
+export function payloadSizeLimit(sizes, { budget = MAX_RUN_PAYLOAD_BYTES, largest = MAX_RUN_VALUE_BYTES } = {}) {
+  const sorted = sizes.filter((size) => size > 0 && size <= largest).sort((a, b) => a - b);
+  let limit = 0;
+  let total = 0;
+  for (let start = 0; start < sorted.length;) {
+    let end = start;
+    while (end < sorted.length && sorted[end] === sorted[start]) end++;
+    total += sorted[start] * (end - start);
+    if (total > budget) break;
+    limit = sorted[start];
+    start = end;
+  }
+  return limit;
+}
+
+const omittedValue = (bytes) => JSON.stringify({ omitted: true, bytes, note: 'Too large to include when reading a whole run.' });
+
 class AgentExecutionModel {
   /**
    * Create a new agent execution record
@@ -221,7 +258,7 @@ class AgentExecutionModel {
            SET status = ?, output = ?, error = ?, end_time = ?, credits_used = ?,
                input_tokens = ?, output_tokens = ?
            WHERE id = ?`,
-          [status, JSON.stringify(output), error, endTime, creditsUsed,
+          [status, recordedOutput(output), error, endTime, creditsUsed,
            tokenUsage.inputTokens || 0, tokenUsage.outputTokens || 0, id],
           function (err) {
             if (err) reject(err);
@@ -233,7 +270,7 @@ class AgentExecutionModel {
           `UPDATE agent_tool_executions
            SET status = ?, output = ?, error = ?, end_time = ?, credits_used = ?
            WHERE id = ?`,
-          [status, JSON.stringify(output), error, endTime, creditsUsed, id],
+          [status, recordedOutput(output), error, endTime, creditsUsed, id],
           function (err) {
             if (err) reject(err);
             else resolve(this.changes);
@@ -241,6 +278,38 @@ class AgentExecutionModel {
         );
       }
     });
+  }
+
+  /**
+   * A run's tool calls in order, within a fixed amount of memory.
+   *
+   * A run can hold far more tool output than fits in the process, so sizes are
+   * read first and only values that fit are loaded, smallest first. The others
+   * come back as a JSON note with their size. `input` and `output` are JSON text.
+   */
+  static async listToolExecutions(executionId) {
+    const all = (sql, params) => new Promise((resolve, reject) => {
+      db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows || [])));
+    });
+    const sizes = await all(
+      `SELECT octet_length(input) AS input_bytes, octet_length(output) AS output_bytes
+       FROM agent_tool_executions WHERE execution_id = ?`,
+      [executionId]
+    );
+    const limit = payloadSizeLimit(sizes.flatMap((row) => [row.input_bytes, row.output_bytes]));
+    const rows = await all(
+      `SELECT id, tool_name, tool_call_id, start_time, end_time, status, error, credits_used, input_tokens, output_tokens,
+              octet_length(input) AS input_bytes, octet_length(output) AS output_bytes,
+              CASE WHEN octet_length(input) <= ? THEN input END AS input,
+              CASE WHEN octet_length(output) <= ? THEN output END AS output
+       FROM agent_tool_executions WHERE execution_id = ? ORDER BY start_time`,
+      [limit, limit, executionId]
+    );
+    return rows.map(({ input_bytes: inputBytes, output_bytes: outputBytes, ...row }) => ({
+      ...row,
+      input: inputBytes > limit ? omittedValue(inputBytes) : row.input,
+      output: outputBytes > limit ? omittedValue(outputBytes) : row.output,
+    }));
   }
 
   /**
@@ -319,19 +388,7 @@ class AgentExecutionModel {
       );
     });
 
-    const toolsQuery = new Promise((resolve, reject) => {
-      db.all(
-        `SELECT id, tool_name, tool_call_id, start_time, end_time, status, input, output, error, credits_used,
-                input_tokens, output_tokens
-         FROM agent_tool_executions
-         WHERE execution_id = ?
-         ORDER BY start_time`,
-        [executionId],
-        (err, rows) => err ? reject(err) : resolve(rows || [])
-      );
-    });
-
-    const [execution, toolExecutions] = await Promise.all([execQuery, toolsQuery]);
+    const [execution, toolExecutions] = await Promise.all([execQuery, AgentExecutionModel.listToolExecutions(executionId)]);
     if (!execution) return null;
 
     const safeParse = (str) => { try { return JSON.parse(str); } catch { return str; } };

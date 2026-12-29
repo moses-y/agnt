@@ -221,7 +221,7 @@ export async function observeExecution(sourceType, sourceId, userId, liveContext
   if (!source) throw Object.assign(new Error('Execution unavailable'), { code: 'not_found' });
   const work = await service.work(userId, sourceType, sourceId);
   const rows = sourceType === 'agent'
-    ? await all('SELECT * FROM agent_tool_executions WHERE execution_id=? ORDER BY start_time LIMIT 1000', [sourceId])
+    ? (await (await import('../../models/AgentExecutionModel.js')).default.listToolExecutions(sourceId)).slice(0, 1000)
     : sourceType === 'workflow'
       ? await all('SELECT * FROM node_executions WHERE execution_id=? ORDER BY start_time LIMIT 1000', [sourceId])
       : [];

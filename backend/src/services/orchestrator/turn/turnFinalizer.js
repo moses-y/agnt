@@ -89,7 +89,7 @@ import SkillModel from '../../../models/SkillModel.js';
 import { buildSkillsContext } from '../../SkillService.js';
 import { createSession as createUnfirehoseSession, wrapSendEvent as wrapUnfirehoseSendEvent, isEnabled as isUnfirehoseEnabled, deriveProjectSlug as deriveUnfirehoseProjectSlug } from '../../unfirehose/UnfirehoseLogger.js';
 import { saveBase64Image } from '../../ImageStorage.js';
-import { rememberDataRef } from '../dataRefStore.js';
+import { rememberDataRef, trimPreservedContent } from '../dataRefStore.js';
 import pathManager from '../../../utils/PathManager.js';
 import {
   sanitizeOrphanToolCalls,
@@ -370,6 +370,7 @@ turn.messages = sanitizeOrphanToolCalls(turn.messages);
     // follow-ups, so there is nothing to hold in memory or mirror to disk.
     if (runtime.persist.conversationState) {
       conversationContext._cacheRoundState = cacheRounds.carryState();
+      trimPreservedContent(conversationContext.preservedContent);
       conversationManager.store(conversationId, {
         ...conversationContext,
         messages: turn.messages,

@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { randomUUID } from 'crypto';
 import db, { dbReady } from '../../models/database/index.js';
-import { persistDataRef, loadDataRef, listDataRefs, pruneDataRefs, MAX_REF_BYTES, MAX_CONVERSATION_BYTES } from './dataRefStore.js';
+import { persistDataRef, loadDataRef, listDataRefs, pruneDataRefs, trimPreservedContent, MAX_REF_BYTES, MAX_CONVERSATION_BYTES } from './dataRefStore.js';
 import { TOOLS } from './tools.js';
 
 const run = (sql, args = []) => new Promise((resolve, reject) => db.run(sql, args, (err) => (err ? reject(err) : resolve())));
@@ -37,6 +37,13 @@ describe('offloaded data store', { timeout: 30000 }, () => {
     expect(await loadDataRef(conversationId, OTHER, 'data-private-1-0')).toBeNull();
     expect(await loadDataRef(conversation(), USER, 'data-private-1-0')).toBeNull();
     expect(await listDataRefs(conversationId, OTHER)).toEqual([]);
+  });
+
+  it('memory keeps the newest refs within the limit, and always the last one', () => {
+    const preserved = { a: 'x'.repeat(60), b: 'x'.repeat(30), c: 'x'.repeat(30) };
+    expect(Object.keys(trimPreservedContent(preserved, 100))).toEqual(['b', 'c']);
+    expect(Object.keys(trimPreservedContent({ a: 'x', b: 'x'.repeat(200) }, 100))).toEqual(['b']);
+    expect(trimPreservedContent(undefined)).toBeUndefined();
   });
 
   it('nothing is stored for an optimistic client id, or a value over the cap', async () => {
