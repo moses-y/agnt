@@ -113,9 +113,7 @@ Keep your response brief (1-2 sentences) since this is a progress update.`,
       ? '✅ ASYNC TOOL COMPLETED'
       : '⚠️ ASYNC TOOL FINISHED WITH ERROR';
     const instructions = inspection.ok
-      ? `The async tool completed successfully. Inform the user about the final result.
-Format the result in a user-friendly, natural way.
-Be conversational and confirm the completion.`
+      ? `The async tool completed successfully. Report the outcome clearly and concisely, and continue with the next approved step if the user already requested one.`
       : `The async tool ran but the operation FAILED${inspection.errorSummary ? ` (${inspection.errorSummary})` : ''}.
 Inform the user about the failure clearly and honestly using the error details in the result above.
 Do NOT claim success. Suggest a sensible next step or fix if appropriate.`;
@@ -297,6 +295,9 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
       };
 
       const tools = Array.isArray(context.finalToolSchemas) ? context.finalToolSchemas : [];
+      // Do not inherit a potentially-aborted streamAbortController signal from
+      // the turn that originally queued the async tool.
+      const autoContext = { ...context, abortSignal: undefined };
       let loopMessages = updatedMessages;
       const newMessages = [];
       let responseMessage = { role: 'assistant', content: '' };
@@ -322,11 +323,11 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
               const tierModel = tier.model || getTextModels(np)?.[0] || tier.model;
               client = await createLlmClient(np, context.userId, { conversationId, authToken: context.authToken });
               adapter = await createLlmAdapter(np, client, tierModel);
-              context.provider = np;
-              context.normalizedProvider = np;
-              context.model = tierModel;
+              autoContext.provider = np;
+              autoContext.normalizedProvider = np;
+              autoContext.model = tierModel;
             }
-            return adapter.callStream(loopMessages, tools, contentDeltaCb, context);
+            return adapter.callStream(loopMessages, tools, contentDeltaCb, autoContext);
           },
         });
         roundResponse = r0.responseMessage;
@@ -365,7 +366,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
           let resultParsed;
           let toolError = null;
           try {
-            resultRaw = await executeTool(functionName, cleanArgs, context.authToken, context);
+            resultRaw = await executeTool(functionName, cleanArgs, context.authToken, autoContext);
             try {
               resultParsed = typeof resultRaw === 'string' ? JSON.parse(resultRaw) : resultRaw;
             } catch {
@@ -418,11 +419,11 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
               const tierModel = tier.model || getTextModels(np)?.[0] || tier.model;
               client = await createLlmClient(np, context.userId, { conversationId, authToken: context.authToken });
               adapter = await createLlmAdapter(np, client, tierModel);
-              context.provider = np;
-              context.normalizedProvider = np;
-              context.model = tierModel;
+              autoContext.provider = np;
+              autoContext.normalizedProvider = np;
+              autoContext.model = tierModel;
             }
-            return adapter.callStream(loopMessages, [], contentDeltaCb, context);
+            return adapter.callStream(loopMessages, [], contentDeltaCb, autoContext);
           },
         });
 

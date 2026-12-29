@@ -267,7 +267,7 @@ class AsyncToolQueue {
 
       abortController.signal.addEventListener('abort', onAbort, { once: true });
 
-      executeFunction(cleanArgs, progressCallback)
+      executeFunction(cleanArgs, progressCallback, abortController.signal)
         .then((result) => {
           abortController.signal.removeEventListener('abort', onAbort);
           resolve(result);
@@ -322,7 +322,7 @@ class AsyncToolQueue {
         iterationCount++;
         log(`[AsyncToolQueue] Iteration ${iterationCount} of ${execution.functionName} (${executionId})`);
 
-        const result = await executeFunction(cleanArgs, progressCallback);
+        const result = await executeFunction(cleanArgs, progressCallback, execution.abortController.signal);
         results.push({ iteration: iterationCount, result, timestamp: Date.now() });
 
         progressCallback({

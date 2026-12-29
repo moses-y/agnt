@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from '../security/toolProcess.js';
 import { augmentEnvPath } from '../../utils/envPath.js';
 import { prepareWrite } from '../../utils/lineEndings.js';
+import { runManagedProcess, resolveExecutionTimeoutMs } from './tools/runSpawnedProcess.js';
 export const executeLegacyFileOperation = async ({ operation, path: filePath, content, destination, encoding = 'utf8', args = [], timeoutMs, timeout }, authToken, context) => {
       console.log(`Tool call: executeFileOperations with operation: ${operation}, path: ${filePath}, args: ${args}`);
 
@@ -218,69 +219,32 @@ export const executeLegacyFileOperation = async ({ operation, path: filePath, co
             childEnv.AGNT_AUTH_TOKEN = token;
           }
 
-          // Accept `timeout` as an alias for `timeoutMs` (LLM reflex; see
-          // execute_shell_command). Normalize: undefined → 60000,
-          // 0 / negative / non-numeric → none. See execute_shell_command for
-          // the rationale on rolling our own timeout/kill instead of spawn's
-          // `timeout` option — same tree-orphan problem applies to any child
-          // that re-spawns (cmd.exe, sh, powershell.exe).
-          const rawTimeout = timeoutMs !== undefined ? timeoutMs : timeout;
-          const parsedTimeout = Number(rawTimeout);
-          const effectiveTimeoutMs =
-            rawTimeout === undefined
-              ? 60000
-              : Number.isFinite(parsedTimeout) && parsedTimeout > 0
-                ? parsedTimeout
-                : 0;
-
-          const childProcess = spawn(commandToRun, finalSpawnArgs, { env: childEnv });
-          let stdout = '';
-          let stderr = '';
-          let timedOut = false;
-          let timeoutId = null;
-
-          const killTree = () => {
-            const pid = childProcess.pid;
-            if (!pid) return;
-            if (process.platform === 'win32') {
-              try {
-                spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
-                  windowsHide: true,
-                  stdio: 'ignore',
-                });
-              } catch (_) {
-                try { childProcess.kill('SIGKILL'); } catch (__) {}
-              }
-            } else {
-              try { childProcess.kill('SIGTERM'); } catch (_) {}
-              const escalate = setTimeout(() => {
-                try { childProcess.kill('SIGKILL'); } catch (_) {}
-              }, 5000);
-              if (typeof escalate.unref === 'function') escalate.unref();
-            }
-          };
-
-          if (effectiveTimeoutMs > 0) {
-            timeoutId = setTimeout(() => {
-              timedOut = true;
-              killTree();
-            }, effectiveTimeoutMs);
+          const abortSignal = context?.abortSignal;
+          if (abortSignal?.aborted) {
+            doResolve(JSON.stringify({ success: false, cancelled: true, operation, path: filePath, args: execArgs, error: 'Not run: the run was stopped.' }));
+            return;
           }
 
-          childProcess.stdout.on('data', (data) => {
-            stdout += data.toString();
+          // Accept `timeout` as an alias for `timeoutMs`. Under _executeAsync: true,
+          // an omitted timeout disables the 60s sync cap so background jobs are not
+          // killed prematurely; explicit numbers are always honored.
+          const effectiveTimeoutMs = resolveExecutionTimeoutMs({
+            timeoutMs,
+            timeout,
+            defaultMs: 60000,
+            isAsyncToolExecution: context?.isAsyncToolExecution === true,
           });
 
-          childProcess.stderr.on('data', (data) => {
-            stderr += data.toString();
+          const childProcess = spawn(commandToRun, finalSpawnArgs, { env: childEnv });
+          const outcome = await runManagedProcess(childProcess, {
+            timeoutMs: effectiveTimeoutMs,
+            abortSignal,
           });
 
-          childProcess.on('error', (err) => {
-            // This handles errors in spawning the process itself (e.g., command not found)
-            if (timeoutId) clearTimeout(timeoutId);
+          if (outcome.error) {
             console.error(
               `Failed to start process for command '${commandToRun}' with args '${JSON.stringify(finalSpawnArgs)}' (original file: '${filePath}'):`,
-              err
+              outcome.error
             );
             doResolve(
               JSON.stringify({
@@ -288,47 +252,70 @@ export const executeLegacyFileOperation = async ({ operation, path: filePath, co
                 operation,
                 path: filePath,
                 args: execArgs,
-                error: `Failed to start process '${commandToRun}': ${err.message}`,
+                error: `Failed to start process '${commandToRun}': ${outcome.error.message}`,
               })
             );
-          });
+            return;
+          }
 
-          childProcess.on('close', (code, signal) => {
-            if (timeoutId) clearTimeout(timeoutId);
-            if (timedOut) {
-              const secs = Math.round(effectiveTimeoutMs / 1000);
-              doResolve(
-                JSON.stringify({
-                  success: false,
-                  timedOut: true,
-                  operation,
-                  path: filePath,
-                  args: execArgs,
-                  stdout: stdout.trim(),
-                  stderr: stderr.trim(),
-                  error: `File execution timed out after ${secs}s and the process tree was terminated. To allow longer runs pass timeoutMs explicitly, or for indefinite background work use _executeAsync: true together with timeoutMs: 0 (the Stop button remains the kill switch).`,
-                })
-              );
-            } else if (code === 0) {
-              doResolve(JSON.stringify({ success: true, operation, path: filePath, args: execArgs, stdout: stdout.trim(), stderr: stderr.trim() }));
-            } else {
-              let errMsg = `Process exited with code ${code}`;
-              if (signal) {
-                errMsg = `Process terminated by signal: ${signal}`;
-              }
-              const fullStderr = `${stderr.trim()}${stderr.trim() && stdout.trim() ? '\n' : ''}${stdout.trim()}`; // Combine stdout if stderr also present
-              doResolve(
-                JSON.stringify({
-                  success: false,
-                  operation,
-                  path: filePath,
-                  args: execArgs,
-                  stdout: stdout.trim(),
-                  stderr: `${errMsg}${fullStderr ? ': ' + fullStderr : ''}`.trim(),
-                })
-              );
+          const stdout = outcome.stdout.trim();
+          const stderr = outcome.stderr.trim();
+
+          if (outcome.cancelled) {
+            doResolve(
+              JSON.stringify({
+                success: false,
+                cancelled: true,
+                operation,
+                path: filePath,
+                args: execArgs,
+                stdout,
+                stderr,
+                error: 'Stopped: file execution was cancelled and the process tree was terminated.',
+              })
+            );
+          } else if (outcome.timedOut) {
+            const secs = Math.round(effectiveTimeoutMs / 1000);
+            doResolve(
+              JSON.stringify({
+                success: false,
+                timedOut: true,
+                operation,
+                path: filePath,
+                args: execArgs,
+                stdout,
+                stderr,
+                error: `File execution timed out after ${secs}s and the process tree was terminated. To allow longer runs pass timeoutMs explicitly, or for background work use _executeAsync: true (the Stop button terminates the process tree).`,
+              })
+            );
+          } else if (outcome.code === 0) {
+            doResolve(JSON.stringify({
+              success: true,
+              operation,
+              path: filePath,
+              args: execArgs,
+              stdout,
+              stderr,
+              ...(outcome.detachedHandlesHeld ? { detachedHandlesHeld: true } : {}),
+            }));
+          } else {
+            let errMsg = `Process exited with code ${outcome.code}`;
+            if (outcome.signal) {
+              errMsg = `Process terminated by signal: ${outcome.signal}`;
             }
-          });
+            const fullStderr = `${stderr}${stderr && stdout ? '\n' : ''}${stdout}`;
+            doResolve(
+              JSON.stringify({
+                success: false,
+                operation,
+                path: filePath,
+                args: execArgs,
+                stdout,
+                stderr: `${errMsg}${fullStderr ? ': ' + fullStderr : ''}`.trim(),
+                ...(outcome.detachedHandlesHeld ? { detachedHandlesHeld: true } : {}),
+              })
+            );
+          }
         } catch (accessError) {
           // This catch is for fs.access errors
           if (accessError.code === 'ENOENT') {

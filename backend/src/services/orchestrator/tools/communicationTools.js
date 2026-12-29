@@ -273,7 +273,7 @@ export const communicationTools = {
               type: 'number',
               default: 60000,
               description:
-                "Max wall-clock time in milliseconds before the process tree is force-killed. Only applies to operation: 'execute'. Default 60000 (60s). Pass 0 to disable the timeout — use this for long-running background work, ALWAYS combined with _executeAsync: true so the user keeps a Stop button. For finite long jobs, pass an explicit number (e.g. 3600000 for 1 hour).",
+                "Max wall-clock time in milliseconds before the process tree is force-killed. Only applies to operation: 'execute'. Default 60000 (60s) for sync calls; omitted under _executeAsync: true disables the timeout (the Stop button terminates the process tree). Pass 0 to disable explicitly, or pass a finite number (e.g. 3600000 for 1 hour) for bounded long jobs.",
             },
           },
           required: ['operation', 'path'],

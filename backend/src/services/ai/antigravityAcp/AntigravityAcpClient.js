@@ -47,7 +47,10 @@ import { usageCapError } from '../usageCap.js';
 import { planSync, skeletonOf } from '../cliRuntime/historySync.js';
 
 const RELAY_SCRIPT = fileURLToPath(new URL('./toolRelayProcess.js', import.meta.url));
-const HELD_CALL_TIMEOUT_MS = 20 * 60_000;
+const HELD_CALL_TIMEOUT_MS = Math.max(
+  60_000,
+  Number(process.env.AGNT_AGY_HELD_CALL_TIMEOUT_MS) || 6 * 60 * 60_000,
+);
 const CANCEL_SETTLE_MS = 5_000;
 const BATCH_WINDOW_MS = 40;
 const MAX_BUILTIN_RECOVERIES = 2;

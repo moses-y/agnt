@@ -36,9 +36,15 @@
 // tool dispatcher). Plugin/MCP tool names work the same way.
 
 export const AUTONOMOUS_FOLLOWUP_TOOLS = new Set([
-  // Add tool names here when they need LLM-narrated follow-up on async
-  // completion. Empty default = every async tool result simply attaches
-  // to its originating tool-call card; no extra message is spawned.
+  // Long-running execution tools: when run via _executeAsync: true (builds,
+  // evals, scripts, delegated CLI runs), wake the assistant on completion or
+  // failure so the user gets the outcome and multi-step work can continue.
+  'execute_shell_command',
+  'file_operations',
+  'execute_javascript_code',
+  'codex_exec',
+  'grok_exec',
+  'cursor_exec',
 ]);
 
 export function shouldTriggerAutonomousFollowup(functionName) {

@@ -415,12 +415,17 @@ const toolExecutionDetails = [];
             turn.assistantMessageId, // Pass message ID for frontend status updates
             asyncCallbacks,
             // Execute function wrapper — single dispatcher across all chat surfaces
-            async (args, onProgress) => {
+            async (args, onProgress, asyncAbortSignal) => {
               console.log(`[AsyncTool] Executing ${functionName} for ${chatType} chat (autonomous follow-up: ${wantsAutonomousFollowup ? 'on' : 'off'})`);
               await assertOwnership?.();
+              const asyncContext = {
+                ...conversationContext,
+                abortSignal: asyncAbortSignal,
+                isAsyncToolExecution: true,
+              };
               return dispatchTool
-                ? await dispatchTool({ toolCallId: toolCall.id, name: functionName, args, execute: () => executeTool(functionName, args, authToken, conversationContext) })
-                : await executeTool(functionName, args, authToken, conversationContext);
+                ? await dispatchTool({ toolCallId: toolCall.id, name: functionName, args, execute: () => executeTool(functionName, args, authToken, asyncContext) })
+                : await executeTool(functionName, args, authToken, asyncContext);
             },
             // The surface this tool was called from. Its broadcasts go to the
             // user's whole room, so without it a widget/workflow/goal async
@@ -431,11 +436,15 @@ const toolExecutionDetails = [];
           managedAsyncCallbacks?.track?.(executionId);
 
           // Return immediate response indicating tool was queued
+          const willWakeOnCompletion = wantsAutonomousFollowup || Boolean(managedAsyncCallbacks);
           const asyncResult = {
             success: true,
             status: 'queued',
             executionId,
-            message: `${functionName} started in the background. You'll receive updates as it progresses.`,
+            autonomousFollowup: willWakeOnCompletion,
+            message: willWakeOnCompletion
+              ? `${functionName} started in the background. A follow-up turn will run automatically when it completes or fails.`
+              : `${functionName} started in the background. Its result will appear on the tool card when it finishes (no automatic follow-up turn is configured for this tool).`,
             estimatedDuration,
           };
 

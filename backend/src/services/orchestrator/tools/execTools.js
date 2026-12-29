@@ -1,6 +1,7 @@
 import { getConnection } from '../../ai/connectionRuntime.js';
 import { spawn } from '../../security/toolProcess.js';
 import { validateWindowsCmdCommand } from './shellPreflight.js';
+import { runManagedProcess, resolveExecutionTimeoutMs } from './runSpawnedProcess.js';
 import fs from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -184,14 +185,14 @@ export const execTools = {
               type: 'number',
               default: 120000,
               description:
-                'Max wall-clock time in milliseconds before the process tree is force-killed. Default 120000 (2 min). Pass 0 to disable the timeout — use this for long-running background work, ALWAYS combined with _executeAsync: true so the user keeps a Stop button. For finite long jobs (big builds, training runs, gauntlets), pass an explicit number (e.g. 3600000 for 1 hour).',
+                'Max wall-clock time in milliseconds before the process tree is force-killed. Default 120000 (2 min) for sync calls; omitted under _executeAsync: true disables the timeout (the Stop button terminates the process tree). Pass 0 to disable explicitly, or pass a finite number (e.g. 3600000 for 1 hour) for bounded long jobs.',
             },
           },
           required: ['command'],
         },
       },
     },
-    execute: async ({ command, cwd = '.', timeoutMs, timeout }, authToken) => {
+    execute: async ({ command, cwd = '.', timeoutMs, timeout }, authToken, context) => {
       if (!command) {
         return JSON.stringify({ success: false, error: 'Command is required.' });
       }
@@ -201,19 +202,20 @@ export const execTools = {
         return JSON.stringify({ success: false, error: "Relative paths with '..' are not allowed in cwd." });
       }
 
-      // Accept `timeout` as an alias for `timeoutMs`. LLMs reach for `timeout`
-      // by reflex (every other SDK calls it that), and silently dropping it is
-      // the exact footgun this fix is meant to eliminate. `timeoutMs` wins if
-      // both are present.
-      const rawTimeout = timeoutMs !== undefined ? timeoutMs : timeout;
-      // Normalize: undefined → 120000, 0 / negative / non-numeric → none
-      const parsedTimeout = Number(rawTimeout);
-      const effectiveTimeoutMs =
-        rawTimeout === undefined
-          ? 120000
-          : Number.isFinite(parsedTimeout) && parsedTimeout > 0
-            ? parsedTimeout
-            : 0;
+      const abortSignal = context?.abortSignal;
+      if (abortSignal?.aborted) {
+        return JSON.stringify({ success: false, cancelled: true, command, cwd, error: 'Not run: the run was stopped.' });
+      }
+
+      // Accept `timeout` as an alias for `timeoutMs`. Under _executeAsync: true,
+      // an omitted timeout disables the 120s sync cap so background jobs are not
+      // killed at 2 minutes; explicit numbers are always honored.
+      const effectiveTimeoutMs = resolveExecutionTimeoutMs({
+        timeoutMs,
+        timeout,
+        defaultMs: 120000,
+        isAsyncToolExecution: context?.isAsyncToolExecution === true,
+      });
 
       // Resolve workspace root as default cwd (cached import)
       let resolvedCwd = cwd;
@@ -260,41 +262,43 @@ export const execTools = {
           ` (timeoutMs=${effectiveTimeoutMs || 'none'})`
       );
 
-      return new Promise((resolve) => {
-        // Set NODE_PATH so spawned scripts can find workspace packages.
-        // augmentEnvPath restores user tool paths (Homebrew, ~/.local/bin,
-        // node version managers) that GUI-launched macOS processes lose.
-        const env = augmentEnvPath({ ...process.env });
-        if (workspaceRoot) {
-          const workspaceNodeModules = path.join(workspaceRoot, 'node_modules');
-          env.NODE_PATH = env.NODE_PATH
-            ? workspaceNodeModules + path.delimiter + env.NODE_PATH
-            : workspaceNodeModules;
+      // Set NODE_PATH so spawned scripts can find workspace packages.
+      // augmentEnvPath restores user tool paths (Homebrew, ~/.local/bin,
+      // node version managers) that GUI-launched macOS processes lose.
+      const env = augmentEnvPath({ ...process.env });
+      if (workspaceRoot) {
+        const workspaceNodeModules = path.join(workspaceRoot, 'node_modules');
+        env.NODE_PATH = env.NODE_PATH
+          ? workspaceNodeModules + path.delimiter + env.NODE_PATH
+          : workspaceNodeModules;
+      }
+      if (authToken) {
+        let token = authToken;
+        if (token.toLowerCase().startsWith('bearer ')) {
+          token = token.substring(7);
         }
-        if (authToken) {
-          let token = authToken;
-          if (token.toLowerCase().startsWith('bearer ')) {
-            token = token.substring(7);
-          }
-          env.AGNT_AUTH_TOKEN = token;
-        }
-        // Force Python to emit UTF-8 on stdout/stderr regardless of the host
-        // codepage. Without this, Windows Python writes CP1252/CP437, which the
-        // UTF-8 decoder below would either mangle or silently drop. Harmless on
-        // POSIX where UTF-8 is already the default.
-        if (!env.PYTHONIOENCODING) env.PYTHONIOENCODING = 'utf-8';
-        if (!env.PYTHONUTF8) env.PYTHONUTF8 = '1';
+        env.AGNT_AUTH_TOKEN = token;
+      }
+      // Force Python to emit UTF-8 on stdout/stderr regardless of the host
+      // codepage. Without this, Windows Python writes CP1252/CP437, which the
+      // UTF-8 decoder below would either mangle or silently drop. Harmless on
+      // POSIX where UTF-8 is already the default.
+      if (!env.PYTHONIOENCODING) env.PYTHONIOENCODING = 'utf-8';
+      if (!env.PYTHONUTF8) env.PYTHONUTF8 = '1';
 
-        // shell: true gives us '&&'/'|'/etc., but on Windows it routes through
-        // cmd.exe and on POSIX through /bin/sh — both of which spawn the real
-        // workload as a grandchild. We deliberately omit spawn's `timeout`
-        // option here: when it fires, Node only signals the top of the tree
-        // (cmd.exe / sh), leaving the actual script orphaned on Windows and
-        // potentially on POSIX too. We implement timeout ourselves below with a
-        // platform-aware tree kill.
-        // A sandbox refusal (or a missing launcher) throws from spawn: report it as this tool's result.
-        let childProcess;
-        try {
+      if (abortSignal?.aborted) {
+        return JSON.stringify({ success: false, cancelled: true, command, cwd: resolvedCwd, error: 'Not run: the run was stopped.' });
+      }
+
+      // shell: true gives us '&&'/'|'/etc., but on Windows it routes through
+      // cmd.exe and on POSIX through /bin/sh — both of which spawn the real
+      // workload as a grandchild. We deliberately omit spawn's `timeout`
+      // option here and delegate tree-kill, exit-drain (for detached
+      // grandchildren that inherit stdio handles), and abortSignal handling
+      // to runManagedProcess().
+      // A sandbox refusal (or a missing launcher) throws from spawn: report it as this tool's result.
+      let childProcess;
+      try {
         childProcess = spawn(command, {
           shell: true,
           cwd: resolvedCwd,
@@ -305,120 +309,70 @@ export const execTools = {
           // the same fix as appending `</dev/null` manually.
           stdio: ['ignore', 'pipe', 'pipe'],
         });
-        } catch (error) {
-          resolve(JSON.stringify({ success: false, error: error.message, command, cwd: resolvedCwd, ...(error.code ? { code: error.code } : {}) }));
-          return;
-        }
+      } catch (error) {
+        return JSON.stringify({ success: false, error: error.message, command, cwd: resolvedCwd, ...(error.code ? { code: error.code } : {}) });
+      }
 
-        // Accumulate raw bytes, decode at the end. Per-chunk .toString() can
-        // split a multi-byte UTF-8 sequence across chunk boundaries and drop
-        // bytes; Windows native programs may also emit OS-codepage text that
-        // isn't valid UTF-8. We try strict UTF-8 first, fall back to latin1
-        // (a lossless 1-byte-per-codepoint mapping that survives CP1252/CP437
-        // text without producing empty output). See decodeStream() below.
-        /** @type {Buffer[]} */
-        const stdoutChunks = [];
-        /** @type {Buffer[]} */
-        const stderrChunks = [];
-        let timedOut = false;
-        let timeoutId = null;
+      const outcome = await runManagedProcess(childProcess, {
+        timeoutMs: effectiveTimeoutMs,
+        abortSignal,
+      });
 
-        const decodeStream = (chunks) => {
-          if (chunks.length === 0) return '';
-          const buf = Buffer.concat(chunks);
-          try {
-            // fatal: true throws on invalid UTF-8 instead of inserting U+FFFD
-            return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-          } catch (_) {
-            // Lossless byte→codepoint mapping. Better than '' for non-UTF-8
-            // output; the LLM can still see what the program wrote.
-            return buf.toString('latin1');
-          }
-        };
+      if (outcome.error) {
+        console.error(`Failed to start shell command: ${command}`, outcome.error);
+        return JSON.stringify({ success: false, command, cwd, error: `Failed to start process: ${outcome.error.message}` });
+      }
 
-        const killTree = () => {
-          const pid = childProcess.pid;
-          if (!pid) return;
-          if (process.platform === 'win32') {
-            // taskkill /T walks parent→child by PID and terminates the whole
-            // tree; /F is force. Without /T, cmd.exe dies and python.exe / node.exe
-            // grandchildren keep running as orphans.
-            try {
-              spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
-                windowsHide: true,
-                stdio: 'ignore',
-              });
-            } catch (_) {
-              try { childProcess.kill('SIGKILL'); } catch (__) {}
-            }
-          } else {
-            try { childProcess.kill('SIGTERM'); } catch (_) {}
-            // Escalate if the child ignores SIGTERM. unref so this timer
-            // never keeps the event loop alive past process exit.
-            const escalate = setTimeout(() => {
-              try { childProcess.kill('SIGKILL'); } catch (_) {}
-            }, 5000);
-            if (typeof escalate.unref === 'function') escalate.unref();
-          }
-        };
+      const stdout = outcome.stdout.trim();
+      const stderr = outcome.stderr.trim();
 
-        if (effectiveTimeoutMs > 0) {
-          timeoutId = setTimeout(() => {
-            timedOut = true;
-            killTree();
-          }, effectiveTimeoutMs);
-        }
-
-        childProcess.stdout.on('data', (data) => {
-          stdoutChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
+      if (outcome.cancelled) {
+        return JSON.stringify({
+          success: false,
+          cancelled: true,
+          command,
+          cwd,
+          stdout,
+          stderr,
+          error: 'Stopped: command execution was cancelled and the process tree was terminated.',
         });
+      }
 
-        childProcess.stderr.on('data', (data) => {
-          stderrChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data));
+      if (outcome.timedOut) {
+        const secs = Math.round(effectiveTimeoutMs / 1000);
+        return JSON.stringify({
+          success: false,
+          timedOut: true,
+          command,
+          cwd,
+          stdout,
+          stderr,
+          error: `Command execution timed out after ${secs}s and the process tree was terminated. To allow longer runs pass timeoutMs explicitly, or for background work use _executeAsync: true (the Stop button terminates the process tree).`,
         });
+      }
 
-        childProcess.on('error', (err) => {
-          if (timeoutId) clearTimeout(timeoutId);
-          console.error(`Failed to start shell command: ${command}`, err);
-          resolve(JSON.stringify({ success: false, command, cwd, error: `Failed to start process: ${err.message}` }));
+      if (outcome.code === 0) {
+        return JSON.stringify({
+          success: true,
+          command,
+          cwd,
+          stdout,
+          stderr,
+          ...(outcome.detachedHandlesHeld ? { detachedHandlesHeld: true } : {}),
         });
+      }
 
-        childProcess.on('close', (code, signal) => {
-          if (timeoutId) clearTimeout(timeoutId);
-          const stdout = decodeStream(stdoutChunks);
-          const stderr = decodeStream(stderrChunks);
-          if (timedOut) {
-            const secs = Math.round(effectiveTimeoutMs / 1000);
-            resolve(
-              JSON.stringify({
-                success: false,
-                timedOut: true,
-                command,
-                cwd,
-                stdout: stdout.trim(),
-                stderr: stderr.trim(),
-                error: `Command execution timed out after ${secs}s and the process tree was terminated. To allow longer runs pass timeoutMs explicitly, or for indefinite background work use _executeAsync: true together with timeoutMs: 0 (the Stop button remains the kill switch).`,
-              })
-            );
-          } else if (code === 0) {
-            resolve(JSON.stringify({ success: true, command, cwd, stdout: stdout.trim(), stderr: stderr.trim() }));
-          } else {
-            let errMsg = `Process exited with code ${code}`;
-            if (signal) {
-              errMsg = `Process terminated by signal: ${signal}`;
-            }
-            const fullStderr = `${stderr.trim()}`;
-            resolve(
-              JSON.stringify({
-                success: false,
-                command,
-                cwd,
-                stdout: stdout.trim(),
-                stderr: `${errMsg}${fullStderr ? ': ' + fullStderr : ''}`.trim(),
-              })
-            );
-          }
-        });
+      let errMsg = `Process exited with code ${outcome.code}`;
+      if (outcome.signal) {
+        errMsg = `Process terminated by signal: ${outcome.signal}`;
+      }
+      return JSON.stringify({
+        success: false,
+        command,
+        cwd,
+        stdout,
+        stderr: `${errMsg}${stderr ? ': ' + stderr : ''}`.trim(),
+        ...(outcome.detachedHandlesHeld ? { detachedHandlesHeld: true } : {}),
       });
     },
   },

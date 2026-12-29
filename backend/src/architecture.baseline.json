@@ -32,7 +32,6 @@
     "src/services/orchestrator/toolForgeTools.js": 1,
     "src/services/orchestrator/tools.js": 1,
     "src/services/orchestrator/tools/agentChatTools.js": 1,
-    "src/services/orchestrator/tools/execTools.js": 1,
     "src/services/orchestrator/tools/platformTools.js": 2,
     "src/services/orchestrator/tools/webAndDataTools.js": 1,
     "src/services/orchestrator/turn/turnContext.js": 1,
