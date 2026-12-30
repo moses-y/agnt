@@ -326,4 +326,40 @@ describe('robustness', () => {
     expect(startRun({ conversationId: null, userId: 'u1' })).toBeNull();
     expect(_runCount()).toBe(0);
   });
+
+  it('streams tool_executions live without storing cumulative copies in the replay log', () => {
+    const run = startRun({ conversationId: CONV, userId: 'u1' });
+    const live = makeRes();
+    attachSubscriber(CONV, live, 'u1');
+
+    const cumulative = [];
+    for (let round = 1; round <= 10; round++) {
+      cumulative.push({ id: `t${round}`, output: 'x'.repeat(50_000) });
+      publish(run, 'tool_executions', { assistantMessageId: 'a1', tool_executions: cumulative, round });
+    }
+
+    expect(live.events().filter((e) => e.eventName === 'tool_executions')).toHaveLength(10);
+
+    const reattached = makeRes();
+    attachSubscriber(CONV, reattached, 'u1');
+    expect(reattached.events().filter((e) => e.eventName === 'tool_executions')).toHaveLength(0);
+    expect(run.bytes).toBe(0);
+  });
+
+  it('detaches mutable payloads so in-place mutations cannot inflate stored events past the ceiling', () => {
+    const run = startRun({ conversationId: CONV, userId: 'u1' });
+    const shared = [{ step: 0, blob: 'a'.repeat(1024) }];
+
+    publish(run, 'tool_end', { toolCall: { id: 't0', history: shared } });
+    // Caller mutates the same array reference after publish().
+    for (let i = 1; i <= 20; i++) {
+      shared.push({ step: i, blob: 'b'.repeat(50_000) });
+    }
+
+    const res = makeRes();
+    attachSubscriber(CONV, res, 'u1');
+    const replayed = res.events().find((e) => e.eventName === 'tool_end');
+    expect(replayed.data.toolCall.history).toHaveLength(1);
+    expect(JSON.stringify(run.events).length).toBeLessThan(10_000);
+  });
 });

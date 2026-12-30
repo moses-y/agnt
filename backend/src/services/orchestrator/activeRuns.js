@@ -76,6 +76,13 @@ const COALESCE_FIELD = {
  */
 const REPLACE_LATEST = new Set(['context_status', 'context_manifest']);
 
+/**
+ * Events forwarded to live subscribers but excluded from the replay log.
+ * `tool_executions` re-emits the cumulative tool array every round, while
+ * replay and crash recovery rebuild tool calls from `tool_start`/`tool_end`.
+ */
+const NON_REPLAYED = new Set(['tool_executions']);
+
 /** Events that must never be dropped by the byte ceiling — they carry the answer. */
 const NEVER_DROP = new Set([
   'conversation_started',
@@ -110,6 +117,29 @@ const byteLen = (value) => {
     return 0;
   }
 };
+
+/**
+ * Measure a payload's JSON byte length once and return the raw string so the
+ * caller can parse an isolated snapshot only if the event is kept. Detaching
+ * mutable references ensures later in-place mutations cannot inflate stored
+ * entries past `MAX_RUN_BYTES`.
+ */
+function measurePayload(value) {
+  if (value == null || typeof value !== 'object') {
+    return { bytes: byteLen(value), raw: null, value };
+  }
+  try {
+    const raw = JSON.stringify(value);
+    if (raw === undefined) return { bytes: 0, raw: null, value };
+    return { bytes: raw.length, raw, value };
+  } catch {
+    return { bytes: 0, raw: null, value };
+  }
+}
+
+function detachPayload({ raw, value }) {
+  return raw !== null ? JSON.parse(raw) : value;
+}
 
 /**
  * Register a new in-flight run.
@@ -202,9 +232,12 @@ function safeStringify(data) {
 }
 
 function appendToLog(run, eventName, data) {
-  // 1. Superseding telemetry — keep only the newest.
+  // 0. Live-only events that replay and recovery already derive from finer-grained events.
+  if (NON_REPLAYED.has(eventName)) return;
+
+  // 1. Superseding telemetry — keep only the newest (detached from caller mutation).
   if (REPLACE_LATEST.has(eventName)) {
-    run.latest.set(eventName, data);
+    run.latest.set(eventName, detachPayload(measurePayload(data)));
     return;
   }
 
@@ -225,7 +258,8 @@ function appendToLog(run, eventName, data) {
   }
 
   // 3. Byte / entry ceiling. Text always wins; blobs are what get dropped.
-  const size = byteLen(data);
+  const measured = measurePayload(data);
+  const size = measured.bytes;
   const overflow =
     run.bytes + size > MAX_RUN_BYTES || run.events.length >= MAX_RUN_ENTRIES;
   if (overflow && !NEVER_DROP.has(eventName)) {
@@ -238,7 +272,7 @@ function appendToLog(run, eventName, data) {
     return;
   }
 
-  run.events.push({ eventName, data });
+  run.events.push({ eventName, data: detachPayload(measured) });
   run.bytes += size;
 }
 

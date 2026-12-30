@@ -84,6 +84,12 @@ const HEARTBEAT_MS = 30000;
 /** Per-conversation throttle state: { timer }. */
 const pending = new Map();
 
+/** Conversations with an async writeSnapshot currently on disk — prevents concurrent rename races. */
+const inFlight = new Set();
+
+/** Last serialised snapshot byte length per conversation, for accurate throttle pacing. */
+const lastBytes = new Map();
+
 /**
  * Dirty tracking.
  *
@@ -187,23 +193,80 @@ function writeSnapshotSync(run) {
   fs.mkdirSync(dir, { recursive: true });
   const target = journalPath(run.conversationId);
   const tmp = tempPath(target);
-  fs.writeFileSync(tmp, JSON.stringify(snapshot(run)));
-  fs.renameSync(tmp, target); // atomic
+  const payload = JSON.stringify(snapshot(run));
+  try {
+    fs.writeFileSync(tmp, payload);
+    fs.renameSync(tmp, target); // atomic
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* best effort */
+    }
+    throw err;
+  }
+  lastBytes.set(run.conversationId, payload.length);
   markWritten(run.conversationId, revision);
 }
 
 async function writeSnapshot(run) {
-  // Captured BEFORE serialising: events that arrive while this write is in
-  // flight belong to a later revision, and must leave the run dirty so the
-  // next pass picks them up.
-  const revision = revisions.get(run.conversationId) || 0;
-  const dir = JOURNAL_DIR();
-  await fsp.mkdir(dir, { recursive: true });
-  const target = journalPath(run.conversationId);
-  const tmp = tempPath(target);
-  await fsp.writeFile(tmp, JSON.stringify(snapshot(run)));
-  await fsp.rename(tmp, target); // atomic
-  markWritten(run.conversationId, revision);
+  const id = run.conversationId;
+  if (inFlight.has(id)) return false;
+  inFlight.add(id);
+  let tmp = null;
+  try {
+    // Captured BEFORE serialising: events that arrive while this write is in
+    // flight belong to a later revision, and must leave the run dirty so the
+    // next pass picks them up.
+    const revision = revisions.get(id) || 0;
+    const dir = JOURNAL_DIR();
+    await fsp.mkdir(dir, { recursive: true });
+    const target = journalPath(id);
+    tmp = tempPath(target);
+    const payload = JSON.stringify(snapshot(run));
+    await fsp.writeFile(tmp, payload);
+    // If the run ended and discarded its journal while writeFile was in flight,
+    // remove the temp file rather than resurrecting a finished run's journal.
+    if (run.ended || (revision > 0 && !revisions.has(id))) {
+      await fsp.rm(tmp, { force: true }).catch(() => {});
+      tmp = null;
+      return false;
+    }
+    await fsp.rename(tmp, target); // atomic
+    tmp = null;
+    lastBytes.set(id, payload.length);
+    markWritten(id, revision);
+    return true;
+  } catch (err) {
+    if (tmp) await fsp.rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  } finally {
+    inFlight.delete(id);
+  }
+}
+
+function scheduleWrite(run) {
+  const id = run?.conversationId;
+  if (!run || run.ended || !id) return;
+  if (pending.get(id)?.timer || inFlight.has(id)) return;
+
+  const effectiveBytes = Math.max(run.bytes || 0, lastBytes.get(id) || 0);
+  const delay = effectiveBytes > LARGE_RUN_BYTES ? SLOW_INTERVAL_MS : INTERVAL_MS;
+  const timer = setTimeout(() => {
+    pending.delete(id);
+    // Re-check: the run may have ended (and been discarded) while we waited.
+    if (run.ended) return;
+    writeSnapshot(run)
+      .then((wrote) => {
+        // Events arrived while this snapshot was in flight; schedule one
+        // follow-up write. Failed writes stay unscheduled so the heartbeat retries.
+        if (wrote && !run.ended && isDirty(run)) scheduleWrite(run);
+      })
+      .catch((err) => noteFailure(id, err));
+  }, delay);
+  // A pending journal write must never hold the process open at exit.
+  if (typeof timer.unref === 'function') timer.unref();
+  pending.set(id, { timer });
 }
 
 /**
@@ -222,19 +285,7 @@ export function journalRun(run) {
 
   if (!worthJournalling(run)) return;
 
-  const state = pending.get(run.conversationId);
-  if (state?.timer) return; // a write is already scheduled; it will pick up the latest
-
-  const delay = run.bytes > LARGE_RUN_BYTES ? SLOW_INTERVAL_MS : INTERVAL_MS;
-  const timer = setTimeout(() => {
-    pending.delete(run.conversationId);
-    // Re-check: the run may have ended (and been discarded) while we waited.
-    if (run.ended) return;
-    writeSnapshot(run).catch((err) => noteFailure(run.conversationId, err));
-  }, delay);
-  // A pending journal write must never hold the process open at exit.
-  if (typeof timer.unref === 'function') timer.unref();
-  pending.set(run.conversationId, { timer });
+  scheduleWrite(run);
 }
 
 /** Has this run's log moved since the last successful write? */
@@ -288,15 +339,14 @@ export function startJournalHeartbeat(getLiveRuns, { intervalMs = HEARTBEAT_MS }
     for (const run of runs) {
       if (!run || run.ended || !run.conversationId) continue;
       if (!worthJournalling(run)) continue;
-      // A scheduled write already owns this run; racing it would be the very
-      // double-write the temp-path sequence exists to make harmless, and there
-      // is no reason to cause it.
-      if (pending.has(run.conversationId)) continue;
+      // A scheduled or in-flight write already owns this run; racing it would
+      // trigger Windows rename collisions and duplicate disk I/O.
+      if (pending.has(run.conversationId) || inFlight.has(run.conversationId)) continue;
       if (!isDirty(run)) continue;
 
       writeSnapshot(run)
-        .then(() => {
-          console.log(`[RunJournal] Heartbeat checkpointed ${run.conversationId} (a write had not landed)`);
+        .then((wrote) => {
+          if (wrote) console.log(`[RunJournal] Heartbeat checkpointed ${run.conversationId} (a write had not landed)`);
         })
         .catch((err) => noteFailure(run.conversationId, err));
     }
@@ -355,6 +405,7 @@ export function discardJournal(conversationId) {
   revisions.delete(conversationId);
   written.delete(conversationId);
   failures.delete(conversationId);
+  lastBytes.delete(conversationId);
   fsp.rm(journalPath(conversationId), { force: true }).catch(() => {
     /* best effort — a stale journal is recovered idempotently anyway */
   });
@@ -415,9 +466,11 @@ export async function removeJournalFile(file) {
 export function _resetForTests() {
   for (const { timer } of pending.values()) if (timer) clearTimeout(timer);
   pending.clear();
+  inFlight.clear();
   revisions.clear();
   written.clear();
   failures.clear();
+  lastBytes.clear();
   stopJournalHeartbeat();
 }
 

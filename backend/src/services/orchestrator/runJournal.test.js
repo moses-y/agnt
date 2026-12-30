@@ -158,6 +158,62 @@ describe('writing the journal', () => {
     expect(fs.readdirSync(dir).filter((f) => f.includes('.tmp'))).toEqual([]);
   });
 
+  it('cleans up its temp file when rename fails so failed writes do not leak .tmp files', async () => {
+    const dir = path.join(TMP, '.agnt', 'data', 'run-journal');
+    const run = makeRun('conv-rename-fail', streamingEvents());
+    const renameSpy = vi.spyOn(fsp, 'rename').mockRejectedValueOnce(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      runJournal.journalRun(run);
+      vi.advanceTimersByTime(3100);
+      vi.useRealTimers();
+      await new Promise((r) => setTimeout(r, 150));
+    } finally {
+      vi.useRealTimers();
+      renameSpy.mockRestore();
+    }
+
+    const leftovers = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.includes('.tmp')) : [];
+    expect(leftovers).toEqual([]);
+  });
+
+  it('does not resurrect a journal or leak temp files when discarded mid-write', async () => {
+    const dir = path.join(TMP, '.agnt', 'data', 'run-journal');
+    const run = makeRun('conv-discard-race', streamingEvents());
+    let releaseWrite;
+    const writeStarted = new Promise((r) => { releaseWrite = r; });
+    let finishWrite;
+    const realWriteFile = fsp.writeFile.bind(fsp);
+    const writeSpy = vi.spyOn(fsp, 'writeFile').mockImplementationOnce(async (file, data) => {
+      await realWriteFile(file, data);
+      releaseWrite();
+      await new Promise((r) => { finishWrite = r; });
+    });
+
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      runJournal.journalRun(run);
+      vi.advanceTimersByTime(3100);
+      vi.useRealTimers();
+
+      await writeStarted;
+      // Second publish while first write is still in flight must not start a concurrent write.
+      runJournal.journalRun(run);
+      run.ended = true;
+      runJournal.discardJournal('conv-discard-race');
+      finishWrite();
+      await new Promise((r) => setTimeout(r, 150));
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      writeSpy.mockRestore();
+    }
+
+    expect(await runJournal.listJournals()).toHaveLength(0);
+    const leftovers = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.includes('.tmp')) : [];
+    expect(leftovers).toEqual([]);
+  });
+
   it('discards the journal when the turn ends', async () => {
     runJournal.flushAllSync([makeRun('conv-discard', streamingEvents())]);
     expect(await runJournal.listJournals()).toHaveLength(1);
