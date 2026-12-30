@@ -494,6 +494,9 @@ class ModelTurn {
   }
 
   onRelayCall(requestedName, requestedArgs) {
+    if (this.finished || this.cancelReason) {
+      return Promise.resolve({ text: `Cancelled: ${this.cancelReason || 'turn ended'}.`, isError: true });
+    }
     const route = routeRelayCall(this.session.toolPlan, requestedName, requestedArgs);
     if (route.answer) return Promise.resolve(route.answer);
     const { name, args } = route.run;
@@ -690,21 +693,26 @@ function sessionFor({ connection, hub, conversationId, systemText, conversation,
 
 async function routeRequest({ params, sink, connection, hub, conversationId, onStatus }) {
   const { systemText, conversation } = splitSystemMessages(params.messages);
-  const mcpTools = toMcpTools(params.tools);
+  const toolsDisabled = params.tool_choice === 'none' || !Array.isArray(params.tools) || params.tools.length === 0;
+  const mcpTools = toolsDisabled ? [] : toMcpTools(params.tools);
 
   const resume = trailingToolResults(conversation);
   if (resume) {
     const turn = resume.toolResults.map((result) => turnsByCallId.get(result.toolCallId)).find(Boolean);
     if (turn && !turn.finished) {
-      turn.resume({
-        conversation,
-        toolResults: resume.toolResults,
-        followingText: renderFollowing(resume.following),
-        followingImages: resume.following.flatMap((message) => imageBlocksOf(message.content)),
-        mcpTools,
-        sink,
-      });
-      return turn;
+      if (toolsDisabled) {
+        turn.cancel('superseded by a no-tool request');
+      } else {
+        turn.resume({
+          conversation,
+          toolResults: resume.toolResults,
+          followingText: renderFollowing(resume.following),
+          followingImages: resume.following.flatMap((message) => imageBlocksOf(message.content)),
+          mcpTools,
+          sink,
+        });
+        return turn;
+      }
     }
   }
 

@@ -156,6 +156,26 @@ describe('AntigravityAcpClient', () => {
       expect(await waitFor(() => liveTurnCount() === 0, 8000)).toBe(true);
       expect(keptSessionCount()).toBe(1);
     });
+
+    it('cancels a held multi-tool turn when a follow-up disables tools or sets tool_choice=none', async () => {
+      for (const extra of [{}, { tools: [TOOL('alpha'), TOOL('beta')], tool_choice: 'none' }]) {
+        const opening = [{ role: 'user', content: 'TWO_TOOLS alpha beta' }];
+        const first = await ask(opening, { tools: [TOOL('alpha'), TOOL('beta')] });
+        expect(first.finishReason).toBe('tool_calls');
+        expect(first.toolCalls[0].function.name).toBe('alpha');
+
+        const wrapUp = await ask([
+          ...opening,
+          { role: 'assistant', content: '', tool_calls: first.toolCalls },
+          { role: 'tool', tool_call_id: first.toolCalls[0].id, content: 'A' },
+          { role: 'user', content: 'SAY final summary' },
+        ], extra);
+        expect(wrapUp.finishReason).toBe('stop');
+        expect(wrapUp.toolCalls).toEqual([]);
+        expect(wrapUp.text).toContain('final summary');
+        expect(await waitFor(() => liveTurnCount() === 0, 8000)).toBe(true);
+      }
+    });
   });
 
   it('reports its progress while agy starts, and keeps thoughts as separate lines', async () => {

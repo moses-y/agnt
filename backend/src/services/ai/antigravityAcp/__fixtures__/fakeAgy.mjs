@@ -192,7 +192,9 @@ async function runPrompt(session, text) {
   }
   if (directive === 'TWO_TOOLS') {
     const first = await callTool(session, rest[0], {});
+    if (session.cancelled) return { stopReason: 'cancelled' };
     const second = await callTool(session, rest[1], {});
+    if (session.cancelled) return { stopReason: 'cancelled' };
     say(session.id, `BOTH: ${first?.content?.[0]?.text} + ${second?.content?.[0]?.text}`);
     return { stopReason: 'end_turn' };
   }
