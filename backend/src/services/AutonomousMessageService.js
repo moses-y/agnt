@@ -448,7 +448,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
         // tool list for a broken tool server. Fall back to tools=[] only if
         // the model ignores the wrap-up directive and still emits tool calls.
         const wrapUpMessages = [...loopMessages, buildRoundCapNotice(maxToolRounds)];
-        const runWrapUp = (wrapUpTools) => runWithFallback({
+        const runWrapUp = async (wrapUpTools) => await runWithFallback({
           chain: autoProviderChain.length ? autoProviderChain : [{ provider: context.normalizedProvider, model: context.model, primary: true, tier: 0 }],
           onFallback: ({ from, to, reason }) => {
             log(`[AutonomousMessage] Provider failover: ${from.provider}/${from.model || '?'} → ${to.provider}/${to.model || '?'} (${reason})`);
