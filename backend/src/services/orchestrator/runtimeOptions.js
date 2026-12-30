@@ -63,7 +63,7 @@ const MAX_TIMEOUT_MS = 600_000;
 const MAX_INPUT_TOKENS = 2_000_000;
 const MAX_TOOL_ROUNDS = 100;
 
-const PERSIST_NONE = { conversationLog: false, transcript: false, conversationState: false, insights: false };
+export const PERSIST_NONE = Object.freeze({ conversationLog: false, transcript: false, conversationState: false, insights: false });
 
 const PROFILE_DEFAULTS = Object.freeze({
   ui: {

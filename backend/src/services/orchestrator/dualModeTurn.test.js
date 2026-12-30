@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
+  DUAL_BRANCH_MAX_ROUNDS,
   DUAL_READ_ONLY_TOOLS,
   DUAL_BRANCH_RUNTIME,
   selectReadOnlyTools,
@@ -8,6 +9,18 @@ import {
   runDualModePrepass,
   restoreDualUserMessage,
 } from './dualModeTurn.js';
+import { resolveRuntimeOptions } from './runtimeOptions.js';
+
+describe('DUAL_BRANCH_RUNTIME', () => {
+  it('passes resolveRuntimeOptions validation as a non-persisting, non-broadcasting ui runtime', () => {
+    const resolved = resolveRuntimeOptions(DUAL_BRANCH_RUNTIME);
+    expect(resolved.profile).toBe('ui');
+    expect(Object.values(resolved.persist).every((flag) => flag === false)).toBe(true);
+    expect(resolved.broadcast).toBe(false);
+    expect(resolved.model.fallback).toBe('none');
+    expect(resolved.limits.maxToolRounds).toBe(DUAL_BRANCH_MAX_ROUNDS);
+  });
+});
 
 describe('selectReadOnlyTools', () => {
   it('returns the full read-only allowlist when user has no tool filter', () => {

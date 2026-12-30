@@ -23,6 +23,7 @@
 import { randomUUID } from 'node:crypto';
 import { createHeadlessTransport } from './headlessTransport.js';
 import { resolvePeerModel, formatModelLabel } from './peerModelResolver.js';
+import { PERSIST_NONE } from './runtimeOptions.js';
 
 export const DUAL_BRANCH_MAX_ROUNDS = 8;
 const MAX_BRANCH_HISTORY_MESSAGES = 12;
@@ -51,7 +52,7 @@ export const DUAL_READ_ONLY_TOOLS = Object.freeze(new Set([
 
 export const DUAL_BRANCH_RUNTIME = Object.freeze({
   profile: 'ui',
-  persist: false,
+  persist: PERSIST_NONE,
   broadcast: false,
   limits: { maxToolRounds: DUAL_BRANCH_MAX_ROUNDS },
   model: { fallback: 'none' },
