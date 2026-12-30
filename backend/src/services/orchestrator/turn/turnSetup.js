@@ -758,6 +758,9 @@ if (files.length > 0 && requestBody && typeof requestBody === 'object') {
     provider: resolvedProvider,
     model: turn.model,
     normalizedProvider: turn.normalizedProvider,
+    reasoningEnabled,
+    reasoningValue,
+    maxToolRounds: config.maxToolRounds,
     // Abort signal for cancelling LLM streams
     abortSignal: streamAbortController.signal,
     // Track activated skills for this session (Agent Skills standard - progressive disclosure)

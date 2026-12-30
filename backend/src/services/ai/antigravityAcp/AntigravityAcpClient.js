@@ -548,14 +548,21 @@ class ModelTurn {
     this.needsContentSeparator = false;
     this.session.setTools(mcpTools);
     for (const event of this.buffer.splice(0)) sink.push(event);
-    const ids = [...this.pendingCalls.keys()];
+    // Only settle calls that were actually emitted to AGNT; sibling calls that
+    // arrived after the previous batch flushed stay pending and are flushed next.
+    const emittedIds = [...this.pendingCalls.values()].filter((call) => call.emitted).map((call) => call.id);
     const resultsById = new Map(toolResults.map((result) => [result.toolCallId, result.text]));
-    ids.forEach((id, position) => {
+    emittedIds.forEach((id, position) => {
       let text = resultsById.has(id) ? resultsById.get(id) : 'AGNT did not run this tool call.';
-      const last = position === ids.length - 1;
+      const last = position === emittedIds.length - 1;
       if (followingText && last) text += `\n\n[Message from the user while this tool ran]\n${followingText}`;
       this.#settleCall(id, { text, isError: !resultsById.has(id), images: last ? followingImages : [] });
     });
+    const hasUnemitted = [...this.pendingCalls.values()].some((call) => !call.emitted);
+    if (hasUnemitted) {
+      this.status = 'awaiting_tool';
+      if (!this.batchTimer) this.batchTimer = setTimeout(() => this.#flushToolCalls(), BATCH_WINDOW_MS);
+    }
   }
 
   /** The same request arrived again (an adapter retry): answer with the held calls again. */
@@ -713,6 +720,12 @@ async function routeRequest({ params, sink, connection, hub, conversationId, onS
         });
         return turn;
       }
+    }
+  }
+  if (toolsDisabled && conversationId) {
+    const keptTurn = conversationSessions.get(conversationId)?.turn;
+    if (keptTurn && !keptTurn.finished && sameThread(keptTurn.conversation, conversation)) {
+      keptTurn.cancel('superseded by a no-tool request');
     }
   }
 

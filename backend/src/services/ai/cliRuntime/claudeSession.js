@@ -29,6 +29,7 @@ export function sessionEnvironment({ token, configDir, base = process.env, extra
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1',
     MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS),
+    CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '0',
     MCP_TIMEOUT: '30000',
   });
   if (token) env[String(token).startsWith('sk-ant-api') ? 'ANTHROPIC_API_KEY' : 'CLAUDE_CODE_OAUTH_TOKEN'] = token;
@@ -63,6 +64,7 @@ export class ClaudeSession {
     this.delivered = new Map();
     this.unclaimed = [];
     this.exited = null;
+    this.desynced = false;
     this.stderr = '';
     this.lastUsed = Date.now();
   }
@@ -79,7 +81,7 @@ export class ClaudeSession {
   }
 
   /** Called by the tool server; resolves when deliver() supplies the result. */
-  callTool(name, args, meta) {
+  callTool(name, args, meta, signal) {
     let id = meta?.[TOOL_USE_ID_META];
     if (!id) {
       const index = this.unclaimed.findIndex((call) => call.alias === name);
@@ -91,7 +93,24 @@ export class ClaudeSession {
       this.delivered.delete(id);
       return Promise.resolve(result);
     }
-    return new Promise((resolve) => this.parked.set(id, resolve));
+    if (signal?.aborted) {
+      this.desynced = true;
+      return Promise.resolve({ isError: true, content: [{ type: 'text', text: 'Tool request closed before result arrived.' }] });
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        if (this.parked.get(id) !== settle) return;
+        this.parked.delete(id);
+        this.desynced = true;
+        resolve({ isError: true, content: [{ type: 'text', text: 'Tool request closed before result arrived.' }] });
+      };
+      const settle = (result) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve(result);
+      };
+      this.parked.set(id, settle);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   /** Tool calls the model just made, kept for clients that do not send their id. */
@@ -115,7 +134,9 @@ export class ClaudeSession {
     const systemPromptFile = path.join(this.filesDir, 'system-prompt.txt');
     const mcpConfigFile = path.join(this.filesDir, 'mcp.json');
     fs.writeFileSync(systemPromptFile, instructionsFor(this.systemPrompt));
-    fs.writeFileSync(mcpConfigFile, JSON.stringify({ mcpServers: { agnt: { type: 'http', url: this.registration.url } } }));
+    fs.writeFileSync(mcpConfigFile, JSON.stringify({
+      mcpServers: { agnt: { type: 'http', url: this.registration.url, timeout: TOOL_TIMEOUT_MS } },
+    }));
 
     const args = [
       ...binary.args,

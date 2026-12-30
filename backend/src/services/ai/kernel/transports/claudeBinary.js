@@ -251,6 +251,17 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
       : null);
   }
 
+  finishStepSession(key, storePath, session, { conversationId, hasToolCalls }) {
+    if (session.desynced) {
+      session.kill();
+      if (storePath) clearResumable(key, storePath);
+      return;
+    }
+    this.persistResumableSession(key, storePath, session);
+    if (conversationId || hasToolCalls) returnSession(key, session);
+    else session.close();
+  }
+
   async runAppStep(token, messages, tools, onChunk, context = {}) {
     const { system, conversation } = splitSystem(messages);
     const toolset = buildToolset(tools);
@@ -273,7 +284,9 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
 
       // A second stdin message can queue behind the unfinished reply.
       // Start at the steered user message instead of reading that stale reply.
-      if (plan.steer) plan = { mode: 'fresh' };
+      // Also discard a session whose tool call HTTP request closed early so we
+      // never drain stale events from a desynced process.
+      if (plan.steer || session?.desynced) plan = { mode: 'fresh' };
       if (session && plan.mode === 'fresh') {
         session.kill();
         session = null;
@@ -330,9 +343,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         heldFrom: session.heldFrom || 0,
         previous: stepMode === 'fresh' ? null : session.sync,
       });
-      this.persistResumableSession(key, storePath, session);
-      if (conversationId || step.toolCalls.length) returnSession(key, session);
-      else session.close();
+      this.finishStepSession(key, storePath, session, { conversationId, hasToolCalls: step.toolCalls.length > 0 });
       return step;
     });
   }

@@ -198,6 +198,16 @@ async function runPrompt(session, text) {
     say(session.id, `BOTH: ${first?.content?.[0]?.text} + ${second?.content?.[0]?.text}`);
     return { stopReason: 'end_turn' };
   }
+  if (directive === 'STAGGERED_TWO_TOOLS') {
+    const firstPromise = callTool(session, rest[0], {});
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    if (session.cancelled) return { stopReason: 'cancelled' };
+    const secondPromise = callTool(session, rest[1], {});
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    if (session.cancelled) return { stopReason: 'cancelled' };
+    say(session.id, `BOTH: ${first?.content?.[0]?.text} + ${second?.content?.[0]?.text}`);
+    return { stopReason: 'end_turn' };
+  }
   if (directive === 'BUILTIN') {
     const permission = await requestClient('session/request_permission', {
       sessionId: session.id,

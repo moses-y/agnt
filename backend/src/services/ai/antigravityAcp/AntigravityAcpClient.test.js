@@ -176,6 +176,56 @@ describe('AntigravityAcpClient', () => {
         expect(await waitFor(() => liveTurnCount() === 0, 8000)).toBe(true);
       }
     });
+
+    it('preserves unemitted sibling tool calls that arrive after the first batch flushes', async () => {
+      const opening = [{ role: 'user', content: 'STAGGERED_TWO_TOOLS alpha beta' }];
+      const tools = [TOOL('alpha'), TOOL('beta')];
+      const first = await ask(opening, { tools });
+      expect(first.finishReason).toBe('tool_calls');
+      expect(first.toolCalls.map((tc) => tc.function.name)).toEqual(['alpha']);
+
+      // Wait until beta arrives at the relay while AGNT is executing alpha
+      await new Promise((resolve) => setTimeout(resolve, 160));
+
+      const second = await ask([
+        ...opening,
+        { role: 'assistant', content: '', tool_calls: first.toolCalls },
+        { role: 'tool', tool_call_id: first.toolCalls[0].id, content: 'A' },
+      ], { tools });
+      expect(second.finishReason).toBe('tool_calls');
+      expect(second.toolCalls.map((tc) => tc.function.name)).toEqual(['beta']);
+
+      const done = await ask([
+        ...opening,
+        { role: 'assistant', content: '', tool_calls: first.toolCalls },
+        { role: 'tool', tool_call_id: first.toolCalls[0].id, content: 'A' },
+        { role: 'assistant', content: '', tool_calls: second.toolCalls },
+        { role: 'tool', tool_call_id: second.toolCalls[0].id, content: 'B' },
+      ], { tools });
+      expect(done.finishReason).toBe('stop');
+      expect(done.text).toBe('BOTH: A + B');
+      expect(liveTurnCount()).toBe(0);
+      expect(keptSessionCount()).toBe(1);
+    });
+
+    it('keeps the warm session across a wrap-up message when tools remain intact', async () => {
+      const opening = [{ role: 'user', content: 'TOOL lookup {"q":"warm"}' }];
+      const tools = [TOOL('lookup')];
+      const first = await ask(opening, { tools });
+      expect(first.finishReason).toBe('tool_calls');
+
+      const wrapUp = await ask([
+        ...opening,
+        { role: 'assistant', content: 'Checking. ', tool_calls: first.toolCalls },
+        { role: 'tool', tool_call_id: first.toolCalls[0].id, content: 'done' },
+        { role: 'user', content: '[System: wrap up without more tools]' },
+      ], { tools });
+      expect(wrapUp.finishReason).toBe('stop');
+      expect(wrapUp.text).toContain('RESULT: done');
+      expect(wrapUp.text).toContain('wrap up without more tools');
+      expect(keptSessionCount()).toBe(1);
+      expect(readLog().filter((entry) => entry.method === 'session/new')).toHaveLength(1);
+    });
   });
 
   it('reports its progress while agy starts, and keeps thoughts as separate lines', async () => {

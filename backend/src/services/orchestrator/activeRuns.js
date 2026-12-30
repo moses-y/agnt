@@ -489,6 +489,13 @@ export function listRunsForUser(userId) {
  * it has. Handing the runs out lets the shutdown path journal them in full
  * rather than leaving whatever the last throttled snapshot caught.
  */
+/** True when a non-ended turn is currently running for `conversationId`. */
+export function hasActiveRun(conversationId) {
+  if (!conversationId) return false;
+  const run = runs.get(conversationId);
+  return Boolean(run && !run.ended);
+}
+
 export function liveRuns() {
   return [...runs.values()].filter((run) => !run.ended);
 }
@@ -513,6 +520,7 @@ export default {
   cancelRun,
   endRun,
   getRunStatus,
+  hasActiveRun,
   listRunsForUser,
   liveRuns,
 };

@@ -23,8 +23,33 @@ import {
   sanitizeUnexpectedToolResults,
   sanitizeEmptyAssistantMessages,
 } from './orchestrator/messageSanitizers.js';
+import { hasActiveRun } from './orchestrator/activeRuns.js';
 
-const MAX_AUTONOMOUS_TOOL_ROUNDS = 3;
+export const DEFAULT_MAX_AUTONOMOUS_TOOL_ROUNDS = 25;
+export const MAX_AUTONOMOUS_TOOL_ROUNDS_CEILING = 50;
+
+export function resolveAutonomousToolRounds(context) {
+  const configured = Number(context?.maxToolRounds);
+  if (Number.isInteger(configured) && configured > 0) {
+    return Math.min(configured, MAX_AUTONOMOUS_TOOL_ROUNDS_CEILING);
+  }
+  return DEFAULT_MAX_AUTONOMOUS_TOOL_ROUNDS;
+}
+
+export function buildAutonomousAdapterOptions(context, conversationId) {
+  return {
+    conversationId,
+    ...(context?.reasoningEnabled !== undefined ? { reasoningEnabled: context.reasoningEnabled } : {}),
+    ...(context?.reasoningValue !== undefined ? { reasoningValue: context.reasoningValue } : {}),
+  };
+}
+
+export function buildRoundCapNotice(maxRounds) {
+  return {
+    role: 'user',
+    content: `[System: Autonomous follow-up reached its ${maxRounds}-round tool limit. Do not call any more tools in this reply. Summarize what you completed so far and clearly state what remains so the user can continue on the next turn.]`,
+  };
+}
 
 function parseToolArgs(toolCall) {
   const rawArgs = toolCall.function?.arguments ?? toolCall.input ?? {};
@@ -179,6 +204,15 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
    * @param {object} systemMessage - System message to inject
    */
   async triggerAutonomousMessage(conversationId, systemMessage, retryCount = 0) {
+    // Do not race a live interactive turn or run against a stale context snapshot.
+    // Once the active turn finishes, turnFinalizer stores fresh history/provider
+    // state and calls onConversationTurnEnded() to flush this queue.
+    if (hasActiveRun(conversationId)) {
+      log(`[AutonomousMessage] Deferring message for ${conversationId} (active turn in progress)`);
+      this.queueMessage(conversationId, systemMessage);
+      return;
+    }
+
     // Get conversation context
     let context = conversationManager.get(conversationId);
 
@@ -229,11 +263,12 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
 
       // Create LLM client and adapter. LET so failover can rebuild them on a
       // fallback tier (Phase 4: autonomous loop now gets provider failover too).
+      const adapterOptions = buildAutonomousAdapterOptions(context, conversationId);
       let client = await createLlmClient(context.normalizedProvider, context.userId, {
         conversationId,
         authToken: context.authToken,
       });
-      let adapter = await createLlmAdapter(context.normalizedProvider, client, context.model);
+      let adapter = await createLlmAdapter(context.normalizedProvider, client, context.model, adapterOptions);
 
       // Build the failover chain for THIS autonomous turn. Prefer the active
       // agent's own chain (fallbackEnabled); else the user's global chain; else
@@ -295,6 +330,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
       };
 
       const tools = Array.isArray(context.finalToolSchemas) ? context.finalToolSchemas : [];
+      const maxToolRounds = resolveAutonomousToolRounds(context);
       // Do not inherit a potentially-aborted streamAbortController signal from
       // the turn that originally queued the async tool.
       const autoContext = { ...context, abortSignal: undefined };
@@ -303,7 +339,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
       let responseMessage = { role: 'assistant', content: '' };
       let needsFinalResponse = false;
 
-      for (let round = 0; round < MAX_AUTONOMOUS_TOOL_ROUNDS; round++) {
+      for (let round = 0; round < maxToolRounds; round++) {
         // Guard every outbound history: strip orphan tool_use, unexpected
         // tool_result, and empty assistant turns before the provider sees it.
         loopMessages = sanitizeOrphanToolCalls(loopMessages);
@@ -322,7 +358,7 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
               const { getTextModels } = await import('./ai/ProviderRegistry.js');
               const tierModel = tier.model || getTextModels(np)?.[0] || tier.model;
               client = await createLlmClient(np, context.userId, { conversationId, authToken: context.authToken });
-              adapter = await createLlmAdapter(np, client, tierModel);
+              adapter = await createLlmAdapter(np, client, tierModel, adapterOptions);
               autoContext.provider = np;
               autoContext.normalizedProvider = np;
               autoContext.model = tierModel;
@@ -400,14 +436,19 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
       }
 
       if (needsFinalResponse) {
-        log('[AutonomousMessage] Tool follow-up reached cap; forcing final text response');
+        log(`[AutonomousMessage] Tool follow-up reached cap (${maxToolRounds}); requesting cache-safe final text response`);
         // Guard every outbound history: strip orphan tool_use, unexpected
         // tool_result, and empty assistant turns before the provider sees it.
         loopMessages = sanitizeOrphanToolCalls(loopMessages);
         loopMessages = sanitizeUnexpectedToolResults(loopMessages);
         loopMessages = sanitizeEmptyAssistantMessages(loopMessages);
 
-        const { result: finalWrapped } = await runWithFallback({
+        // Keep the existing tool list intact and append a clear wrap-up notice
+        // so prompt caches stay warm and the model does not mistake an empty
+        // tool list for a broken tool server. Fall back to tools=[] only if
+        // the model ignores the wrap-up directive and still emits tool calls.
+        const wrapUpMessages = [...loopMessages, buildRoundCapNotice(maxToolRounds)];
+        const runWrapUp = (wrapUpTools) => runWithFallback({
           chain: autoProviderChain.length ? autoProviderChain : [{ provider: context.normalizedProvider, model: context.model, primary: true, tier: 0 }],
           onFallback: ({ from, to, reason }) => {
             log(`[AutonomousMessage] Provider failover: ${from.provider}/${from.model || '?'} → ${to.provider}/${to.model || '?'} (${reason})`);
@@ -418,14 +459,20 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
               const { getTextModels } = await import('./ai/ProviderRegistry.js');
               const tierModel = tier.model || getTextModels(np)?.[0] || tier.model;
               client = await createLlmClient(np, context.userId, { conversationId, authToken: context.authToken });
-              adapter = await createLlmAdapter(np, client, tierModel);
+              adapter = await createLlmAdapter(np, client, tierModel, adapterOptions);
               autoContext.provider = np;
               autoContext.normalizedProvider = np;
               autoContext.model = tierModel;
             }
-            return adapter.callStream(loopMessages, [], contentDeltaCb, autoContext);
+            return adapter.callStream(wrapUpMessages, wrapUpTools, contentDeltaCb, autoContext);
           },
         });
+
+        let { result: finalWrapped } = await runWrapUp(tools);
+        if (Array.isArray(finalWrapped?.toolCalls) && finalWrapped.toolCalls.length > 0 && tools.length > 0) {
+          log('[AutonomousMessage] Wrap-up call still requested tools; retrying with empty tool list to force final text');
+          ({ result: finalWrapped } = await runWrapUp([]));
+        }
 
         responseMessage = finalWrapped.responseMessage;
         if (responseMessage) newMessages.push(responseMessage);
@@ -542,6 +589,22 @@ Be empathetic and suggest potential solutions or next steps if appropriate.`,
     }
     this.messageQueue.get(conversationId).push(systemMessage);
     log(`[AutonomousMessage] Queued message for ${conversationId} (queue size: ${this.messageQueue.get(conversationId).length})`);
+  }
+
+  /**
+   * Called by turnFinalizer once an interactive turn finishes and stores its
+   * latest history/provider context. Drains any async tool completions that
+   * were deferred while that turn was active.
+   */
+  onConversationTurnEnded(conversationId) {
+    if (!conversationId || this.processing.has(conversationId) || hasActiveRun(conversationId)) return;
+    const queue = this.messageQueue.get(conversationId);
+    if (!queue || queue.length === 0) return;
+    Promise.resolve()
+      .then(() => this.processNextQueuedMessage(conversationId))
+      .catch((err) => {
+        console.error(`[AutonomousMessage] Failed to flush deferred message for ${conversationId}:`, err);
+      });
   }
 
   /**

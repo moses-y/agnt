@@ -29,26 +29,56 @@ async function readBody(req) {
   return text ? JSON.parse(text) : undefined;
 }
 
-function serverFor(session) {
+function serverFor(session, signal) {
   const server = new Server({ name: 'agnt', version: '1.0.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: session.listTools() }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {}, _meta: meta = {} } = request.params;
-    return session.callTool(name, args, meta);
+    return session.callTool(name, args, meta, signal);
   });
   return server;
 }
 
+function enforceConnectionClose(res) {
+  res.shouldKeepAlive = false;
+  res.setHeader('Connection', 'close');
+  const writeHead = res.writeHead.bind(res);
+  res.writeHead = (statusCode, reasonOrHeaders, maybeHeaders) => {
+    const headers = typeof reasonOrHeaders === 'object' && reasonOrHeaders !== null
+      ? reasonOrHeaders
+      : maybeHeaders;
+    if (headers && typeof headers === 'object' && !Array.isArray(headers)) {
+      for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === 'connection') delete headers[key];
+      }
+      headers.Connection = 'close';
+    }
+    return maybeHeaders !== undefined
+      ? writeHead(statusCode, reasonOrHeaders, headers)
+      : (typeof reasonOrHeaders === 'object' && reasonOrHeaders !== null
+        ? writeHead(statusCode, headers)
+        : writeHead(statusCode, reasonOrHeaders));
+  };
+}
+
 async function handle(req, res) {
+  // Closing each loopback response prevents HTTP/1.1 keep-alive pooling races
+  // where a client reuses a socket right as Node's 5s keepAliveTimeout closes it.
+  enforceConnectionClose(res);
   const match = /^\/mcp\/([0-9a-f]{48})$/.exec(req.url || '');
   const session = match && sessions.get(match[1]);
   if (!session) { res.writeHead(404).end(); return; }
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
   let body;
   try { body = await readBody(req); } catch (error) { res.writeHead(error.status || 400).end(); return; }
-  const server = serverFor(session);
+  const requestAbort = new AbortController();
+  const server = serverFor(session, requestAbort.signal);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
+  res.on('close', () => {
+    if (!res.writableEnded) requestAbort.abort();
+    transport.close().catch(() => {});
+    server.close().catch(() => {});
+  });
   await server.connect(transport);
   await transport.handleRequest(req, res, body);
 }
@@ -62,6 +92,9 @@ function ensureListening() {
           if (!res.headersSent) res.writeHead(500).end();
         });
       });
+      server.requestTimeout = 0;
+      server.keepAliveTimeout = 10 * 60 * 1000;
+      server.headersTimeout = 10 * 60 * 1000 + 5_000;
       server.on('error', (error) => { listening = null; reject(error); });
       server.listen(0, '127.0.0.1', () => {
         server.unref();

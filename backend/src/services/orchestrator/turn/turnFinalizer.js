@@ -413,6 +413,10 @@ turn.messages = sanitizeOrphanToolCalls(turn.messages);
     // terminator before their socket is closed.
     endRun(conversationId, streamAbortController.signal.aborted ? 'cancelled' : 'completed');
 
+    // Flush any async tool completions that arrived while this turn was active,
+    // now that conversationManager holds this turn's final history and provider.
+    autonomousMessageService.onConversationTurnEnded(conversationId);
+
     // Detach before finishing: finish() closes the transport, and a close that
     // the turn itself caused must not mark a completed turn as cancelled.
     detachCancelOnClose?.();
