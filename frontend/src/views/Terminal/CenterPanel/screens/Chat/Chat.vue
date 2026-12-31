@@ -328,6 +328,7 @@
         <ChatActions v-if="!isMobile && hasConnectedAIProvider" @clear="confirmClearConversation" @save="saveConversation" />
 
         <SimpleModal ref="confirmModal" />
+        <ModelNoticeToast :notice="fallbackToast" @dismiss="fallbackToast = null" />
       </div>
     </template>
   </BaseScreen>
@@ -387,6 +388,8 @@ import { editableReplyId } from '@/services/assistantReplyEdit.js';
 import { branchPlan, regenerateRequest, NO_BRANCH_ACTIONS } from '@/services/messageBranching.js';
 import { resolveProviderKey, AI_PROVIDERS_WITH_API } from '@/store/app/aiProvider.js';
 import SimpleModal from '@/views/_components/common/SimpleModal.vue';
+import ModelNoticeToast from './components/ModelNoticeToast.vue';
+import { describeProviderFallback, describeModelRefusal, describeProviderRecovered } from './chatNoticeFormat.js';
 import ChatScrollControls from '@/views/_components/chat/ChatScrollControls.vue';
 import { useChatScrollRestore } from '@/composables/useChatScrollRestore.js';
 import { useStickToBottom } from '@/composables/useStickToBottom.js';
@@ -412,6 +415,7 @@ export default {
     ActivityFeed,
     GoalProgressWidget,
     SimpleModal,
+    ModelNoticeToast,
     ChatScrollControls,
   },
   emits: ['screen-change'],
@@ -434,6 +438,7 @@ export default {
 
     // Core State
     const terminalLines = ref([]);
+    const fallbackToast = ref(null);
     const currentConversationId = ref(null);
     // The browser cards in this transcript show the browser of the
     // conversation on screen, not whichever browser is newest.
@@ -1858,40 +1863,29 @@ export default {
           if (ms) addActivityTo(ms, { type: 'info', text: `Processed ${data.fileCount} file(s): ${data.fileNames.join(', ')}` });
           break;
         case 'provider_fallback': {
-          // Automatic cross-provider failover (Phase 2/4). Backend emits this
-          // when the primary provider exhausted retries and the turn rolled
-          // over to a fallback tier. Surface it in System Activity so the
-          // user can see the switch happened (previously the event was
-          // silently dropped — no frontend handler existed).
-          const fromP = data?.from?.provider || 'primary';
-          const fromM = data?.from?.model ? `/${data.from.model}` : '';
-          const toP = data?.to?.provider || 'fallback';
-          const toM = data?.to?.model ? `/${data.to.model}` : '';
-          const reason = data?.reason ? ` (${data.reason})` : '';
-          const text = `Provider failover: ${fromP}${fromM} → ${toP}${toM}${reason}`;
-          if (ms) addActivityTo(ms, { type: 'recovery', text });
+          const notice = describeProviderFallback(data);
+          if (ms) addActivityTo(ms, { type: 'recovery', text: notice.activityText });
           if (isActiveView) {
-            terminalLines.value.push(`[Failover] ${text}`);
-            // Brief status on the in-flight assistant bubble if one exists.
-            const activeMsgId = Object.keys(messageStates.value).find(
+            terminalLines.value.push(`[Failover] ${notice.activityText}`);
+            fallbackToast.value = notice.toast;
+            const activeMsgId = data?.assistantMessageId || Object.keys(messageStates.value).find(
               (id) => messageStates.value[id]?.type === 'thinking' || messageStates.value[id]?.type === 'tool',
             );
-            if (activeMsgId) {
-              messageStates.value[activeMsgId] = {
-                type: 'thinking',
-                text: `Switched to ${toP}${toM} — continuing…`,
-              };
-            }
+            if (activeMsgId) messageStates.value[activeMsgId] = { type: 'thinking', text: notice.statusText };
+          }
+          break;
+        }
+        case 'model_refusal': {
+          const notice = describeModelRefusal(data);
+          if (ms) addActivityTo(ms, { type: 'error', text: notice.activityText });
+          if (isActiveView) {
+            terminalLines.value.push(`[Refusal] ${notice.activityText}`);
+            fallbackToast.value = notice.toast;
           }
           break;
         }
         case 'provider_recovered': {
-          // Recovery banner (Option 2). Backend emits this when the default
-          // provider succeeds again after an earlier failover in this
-          // conversation — the green counterpart to provider_fallback.
-          const backP = data?.backTo?.provider || 'default';
-          const backM = data?.backTo?.model ? `/${data.backTo.model}` : '';
-          const text = `Recovered: back on ${backP}${backM}`;
+          const text = describeProviderRecovered(data);
           if (ms) addActivityTo(ms, { type: 'success', text });
           if (isActiveView) terminalLines.value.push(`[Recovered] ${text}`);
           break;
@@ -3160,6 +3154,7 @@ export default {
       subChatParent,
       subChatAsking,
       openSubChatParent,
+      fallbackToast,
     };
   },
 };

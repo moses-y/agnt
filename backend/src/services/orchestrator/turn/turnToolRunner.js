@@ -758,6 +758,25 @@ const toolExecutionDetails = [];
         if (chunk.text) sendEvent('provider_status', { assistantMessageId: turn.assistantMessageId, text: chunk.text });
         return;
       }
+      if (chunk.type === 'model_fallback') {
+        sendEvent('provider_fallback', {
+          assistantMessageId: turn.assistantMessageId,
+          from: chunk.from,
+          to: chunk.to,
+          reason: chunk.reason,
+          category: chunk.category || null,
+        });
+        return;
+      }
+      if (chunk.type === 'model_refusal') {
+        sendEvent('model_refusal', {
+          assistantMessageId: turn.assistantMessageId,
+          model: chunk.model,
+          category: chunk.category || null,
+          explanation: chunk.explanation || null,
+        });
+        return;
+      }
       const tc = chunk.toolCall;
       if (!tc?.id || !tc?.function?.name) return;
       if (chunk.type === 'tool_call_delta') {

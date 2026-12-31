@@ -668,7 +668,7 @@ while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config
                 delta: chunk.delta,
                 accumulated: chunk.accumulated,
               });
-            } else if (chunk.type === 'status') {
+            } else if (chunk.type === 'status' || chunk.type === 'model_fallback' || chunk.type === 'model_refusal') {
               announceToolCallChunk(chunk);
             }
           },

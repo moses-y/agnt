@@ -33,8 +33,8 @@ await mcp.connect(new StreamableHTTPClientTransport(new URL(mcpUrl)));
 const { tools } = await mcp.listTools();
 emit({ type: 'system', subtype: 'init', model: flag('--model'), tools: tools.map((tool) => `mcp__agnt__${tool.name}`) });
 
-function textStep(text) {
-  stream({ type: 'message_start', message: { usage: { input_tokens: usage.input_tokens, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 } } });
+function textStep(text, { model = flag('--model') } = {}) {
+  stream({ type: 'message_start', message: { ...(model ? { model } : {}), usage: { input_tokens: usage.input_tokens, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 } } });
   stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
   const half = Math.ceil(text.length / 2);
   stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(0, half) } });
@@ -95,6 +95,24 @@ async function respond(content) {
   } else if ((match = /^USE (\S+) (.+)$/.exec(lastLine))) {
     const [result] = await toolStep([{ name: 'use_tool', input: { name: match[1], arguments: JSON.parse(match[2]) } }]);
     finish(`Result: ${result}`);
+  } else if (lastLine === 'FALLBACK_EVENT') {
+    emit({ type: 'system', subtype: 'model_refusal_fallback', originalModel: flag('--model'), fallbackModel: 'claude-opus-4-8', apiRefusalCategory: 'frontier_llm' });
+    textStep('fallback answer', { model: 'claude-opus-4-8' });
+    emit({ type: 'result', subtype: 'success', is_error: false, result: 'fallback answer', usage });
+  } else if (lastLine === 'MODEL_MISMATCH') {
+    textStep('mismatched answer', { model: 'claude-opus-5' });
+    emit({ type: 'result', subtype: 'success', is_error: false, result: 'mismatched answer', usage });
+  } else if (lastLine === 'MODEL_DATED_SAME') {
+    textStep('dated answer', { model: `${flag('--model')}-20261201` });
+    emit({ type: 'result', subtype: 'success', is_error: false, result: 'dated answer', usage });
+  } else if (lastLine === 'REFUSAL_STOP') {
+    stream({ type: 'message_start', message: { model: flag('--model'), usage: { input_tokens: usage.input_tokens } } });
+    stream({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_orphan', name: 'mcp__agnt__echo', input: {} } });
+    stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"which":"x"}' } });
+    stream({ type: 'content_block_stop', index: 0 });
+    stream({ type: 'message_delta', delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cryptanalysis', explanation: 'Declined by classifier.' } }, usage: { output_tokens: 0 } });
+    stream({ type: 'message_stop' });
+    emit({ type: 'result', subtype: 'success', is_error: false, result: '', usage });
   } else if (lastLine === 'SYSTEM?') finish(systemPrompt);
   else if (lastLine === 'HISTORY?') finish(JSON.stringify(history));
   else if (lastLine === 'IMAGES?') finish(`images: ${images}`);

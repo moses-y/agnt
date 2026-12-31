@@ -53,6 +53,7 @@ export const MINIMAL_STREAM_EVENTS = Object.freeze(new Set([
   'final_content',
   'error',
   'provider_fallback',
+  'model_refusal',
   'agent_execution_completed',
   'done',
 ]));

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeBinaryAdapter, buildToolset, resetAppVersionMemory } from './claudeBinary.js';
+import { ClaudeBinaryAdapter, buildToolset, claudeModelsMatch, resetAppVersionMemory } from './claudeBinary.js';
 import { claudeCodeUsesApp, codexUsesApp } from '../../ai/cliRuntime/appTransports.js';
 import { chooseToolLoadingMode, TOOL_LOAD_FIELD } from '../deferredTools.js';
 import { closeAllSessions, pooledSessionCount } from '../../ai/cliRuntime/sessionPool.js';
@@ -391,6 +391,82 @@ describe('ClaudeBinaryAdapter', { timeout: 30_000 }, () => {
     expect(text(step4)).toBe('echo: after evict');
     expect(spawns()).toHaveLength(2);
     expect(spawns()[1].resume).toBeTruthy();
+  });
+
+  it('surfaces model_refusal_fallback system events once without duplicating on message_start', async () => {
+    const chunks = [];
+    const step = await adapter({ model: 'claude-opus-5-6' }).callStream(
+      [SYSTEM, { role: 'user', content: 'FALLBACK_EVENT' }],
+      [],
+      (chunk) => chunks.push(chunk),
+      {},
+    );
+    expect(text(step)).toBe('fallback answer');
+    expect(step.servedModel).toBe('claude-opus-4-8');
+    const fallbacks = chunks.filter((c) => c.type === 'model_fallback');
+    expect(fallbacks).toEqual([{
+      type: 'model_fallback',
+      from: { provider: 'claude-code', model: 'claude-opus-5-6' },
+      to: { provider: 'claude-code', model: 'claude-opus-4-8' },
+      reason: 'model_refusal_fallback (frontier_llm)',
+      category: 'frontier_llm',
+    }]);
+  });
+
+  it('detects model mismatches on message_start even without a system fallback event', async () => {
+    const chunks = [];
+    const step = await adapter({ model: 'claude-opus-5-6' }).callStream(
+      [SYSTEM, { role: 'user', content: 'MODEL_MISMATCH' }],
+      [],
+      (chunk) => chunks.push(chunk),
+      {},
+    );
+    expect(text(step)).toBe('mismatched answer');
+    expect(step.servedModel).toBe('claude-opus-5');
+    expect(chunks.filter((c) => c.type === 'model_fallback')).toEqual([{
+      type: 'model_fallback',
+      from: { provider: 'claude-code', model: 'claude-opus-5-6' },
+      to: { provider: 'claude-code', model: 'claude-opus-5' },
+      reason: 'model_mismatch',
+      category: null,
+    }]);
+  });
+
+  it('treats dated snapshot IDs of the requested model as matching', async () => {
+    expect(claudeModelsMatch('claude-opus-5-6', 'claude-opus-5-6-20261201')).toBe(true);
+    expect(claudeModelsMatch('claude-opus-5-6[1m]', 'claude-opus-5-6')).toBe(true);
+    expect(claudeModelsMatch('claude-opus-5-6', 'claude-opus-5')).toBe(false);
+    expect(claudeModelsMatch('claude-opus-5-6', 'claude-opus-4-8')).toBe(false);
+
+    const chunks = [];
+    const step = await adapter({ model: 'claude-opus-5-6' }).callStream(
+      [SYSTEM, { role: 'user', content: 'MODEL_DATED_SAME' }],
+      [],
+      (chunk) => chunks.push(chunk),
+      {},
+    );
+    expect(text(step)).toBe('dated answer');
+    expect(chunks.some((c) => c.type === 'model_fallback')).toBe(false);
+  });
+
+  it('surfaces stop_reason refusal and drops orphaned tool calls', async () => {
+    const chunks = [];
+    const step = await adapter({ model: 'claude-opus-5-6' }).callStream(
+      [SYSTEM, { role: 'user', content: 'REFUSAL_STOP' }],
+      [tool('echo')],
+      (chunk) => chunks.push(chunk),
+      {},
+    );
+    expect(step.stopReason).toBe('refusal');
+    expect(step.toolCalls).toEqual([]);
+    expect(text(step)).toContain('cryptanalysis');
+    expect(text(step)).toContain('Declined by classifier.');
+    expect(chunks.filter((c) => c.type === 'model_refusal')).toEqual([{
+      type: 'model_refusal',
+      model: 'claude-opus-5-6',
+      category: 'cryptanalysis',
+      explanation: 'Declined by classifier.',
+    }]);
   });
 
   it('is used when the app is installed, unless the direct connection is chosen', () => {

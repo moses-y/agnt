@@ -36,7 +36,7 @@
   "views/Terminal/CenterPanel/screens/Chat/components/CommandMenu.vue": 3,
   "views/Terminal/CenterPanel/screens/Chat/components/ContextMonitor.vue": 1,
   "views/Terminal/CenterPanel/screens/Chat/components/GoalProgressWidget.vue": 5,
-  "views/Terminal/CenterPanel/screens/Chat/components/MessageItem.vue": 30,
+  "views/Terminal/CenterPanel/screens/Chat/components/MessageItem.vue": 29,
   "views/Terminal/CenterPanel/screens/Chat/components/SystemHealthPanel.vue": 1,
   "views/Terminal/CenterPanel/screens/Connectors/Connectors.vue": 7,
   "views/Terminal/CenterPanel/screens/Connectors/components/EmailServer.vue": 7,

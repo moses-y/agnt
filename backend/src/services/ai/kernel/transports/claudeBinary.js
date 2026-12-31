@@ -44,16 +44,62 @@ function imageBlocks(context) {
   return contextImages(context).map((image) => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.data } }));
 }
 
+function normalizeClaudeModel(model) {
+  return String(model || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\[[^\]]+\]$/, '')
+    .replace(/-\d{8}$/, '');
+}
+
+export function claudeModelsMatch(requested, actual) {
+  const req = normalizeClaudeModel(requested);
+  const act = normalizeClaudeModel(actual);
+  if (!req || !act) return true;
+  if (req === act) return true;
+  // Short family aliases ('opus', 'sonnet', 'haiku') match any model in that family.
+  if (!req.includes('-') && act.includes(`-${req}-`)) return true;
+  return false;
+}
+
+function formatClaudeRefusalText({ category, explanation }) {
+  const categoryLabel = category ? ` (${category})` : '';
+  const explanationLine = explanation ? ` Provider explanation: ${explanation}` : '';
+  return (
+    `The model declined to respond to that turn${categoryLabel}. ` +
+    `This is a model-side classifier decision, not an API error.${explanationLine}`
+  );
+}
+
 /** Reads one model step: up to the next tool calls, or to the final answer. */
 async function readStep(session, onChunk, signal) {
   let text = '';
   let thinking = '';
   let usage = {};
   let stopReason = null;
+  let refusalDetails = null;
   let errorKind = null;
+  const requestedModel = session.model || null;
+  let reportedModel = null;
+  let fallbackReportedTo = null;
   const calls = [];
   const byIndex = new Map();
   const { byAlias } = session.toolset;
+
+  const emitModelFallback = ({ fromModel, toModel, category = null, reason = 'model_refusal_fallback' }) => {
+    if (!toModel || fallbackReportedTo === toModel) return;
+    fallbackReportedTo = toModel;
+    reportedModel = toModel;
+    const from = fromModel || requestedModel || 'claude';
+    console.warn(`[claude-code] Model fallback detected: ${from} -> ${toModel} (${reason})`);
+    onChunk?.({
+      type: 'model_fallback',
+      from: { provider: 'claude-code', model: from },
+      to: { provider: 'claude-code', model: toModel },
+      reason,
+      category,
+    });
+  };
 
   const build = () => {
     const content = [];
@@ -63,6 +109,8 @@ async function readStep(session, onChunk, signal) {
       responseMessage: { role: 'assistant', content: content.length ? content : [{ type: 'text', text: ' ' }] },
       toolCalls: calls,
       usage: usage.input_tokens || usage.output_tokens ? usage : undefined,
+      ...(stopReason ? { stopReason } : {}),
+      ...(reportedModel ? { servedModel: reportedModel } : {}),
     };
   };
 
@@ -72,9 +120,38 @@ async function readStep(session, onChunk, signal) {
       const detail = session.stderr.trim().split('\n').slice(-3).join(' ');
       throw providerError(`Claude Code stopped unexpectedly${event.code != null ? ` (exit ${event.code})` : ''}${detail ? `: ${detail}` : ''}`, 503);
     }
+    if (event.type === 'system' && event.subtype === 'model_refusal_fallback') {
+      const toModel = event.fallbackModel || event.fallback_model || null;
+      const fromModel = event.originalModel || event.original_model || requestedModel;
+      const category = event.apiRefusalCategory || event.api_refusal_category || null;
+      emitModelFallback({
+        fromModel,
+        toModel,
+        category,
+        reason: category ? `model_refusal_fallback (${category})` : 'model_refusal_fallback',
+      });
+      continue;
+    }
     if (event.type === 'assistant' && event.error) { errorKind = event.error; continue; }
     if (event.type === 'result') {
       if (event.is_error || (event.subtype && event.subtype !== 'success')) throw errorFromResult(event, errorKind);
+      if (stopReason === 'refusal') {
+        const category = refusalDetails?.category || null;
+        const explanation = refusalDetails?.explanation || null;
+        console.warn(`[claude-code] Refusal stop_reason (model=${reportedModel || requestedModel || 'claude'}, category=${category || 'null'})`);
+        calls.length = 0;
+        onChunk?.({
+          type: 'model_refusal',
+          model: reportedModel || requestedModel || 'claude',
+          category,
+          explanation,
+        });
+        if (!text.trim()) {
+          text = formatClaudeRefusalText({ category, explanation });
+          onChunk?.({ type: 'content', delta: text, accumulated: text });
+        }
+        return build();
+      }
       if (!text && !calls.length && typeof event.result === 'string') text = event.result;
       return build();
     }
@@ -82,10 +159,18 @@ async function readStep(session, onChunk, signal) {
 
     const raw = event.event || {};
     switch (raw.type) {
-      case 'message_start':
-        text = ''; thinking = ''; stopReason = null; byIndex.clear();
+      case 'message_start': {
+        text = ''; thinking = ''; stopReason = null; refusalDetails = null; byIndex.clear();
+        const streamModel = raw.message?.model;
+        if (streamModel) {
+          reportedModel = streamModel;
+          if (requestedModel && !claudeModelsMatch(requestedModel, streamModel)) {
+            emitModelFallback({ fromModel: requestedModel, toModel: streamModel, reason: 'model_mismatch' });
+          }
+        }
         usage = { ...usage, ...(raw.message?.usage || {}) };
         break;
+      }
       case 'content_block_start': {
         const block = raw.content_block || {};
         if (block.type === 'tool_use') {
@@ -124,6 +209,7 @@ async function readStep(session, onChunk, signal) {
       }
       case 'message_delta':
         stopReason = raw.delta?.stop_reason ?? stopReason;
+        if (raw.delta?.stop_details) refusalDetails = raw.delta.stop_details;
         usage = { ...usage, ...(raw.usage || {}) };
         break;
       case 'message_stop':

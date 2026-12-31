@@ -299,11 +299,7 @@
             </div>
           </div>
 
-          <div v-if="message.metadata && message.metadata.length > 0" class="message-metadata">
-            <span v-for="data in message.metadata" :key="data" class="metadata-tag">
-              {{ data }}
-            </span>
-          </div> </template
+          <MessageMetadataTags :tags="message.metadata" /> </template
         ><!-- end v-else (non-editing mode) -->
       </div>
       <div class="message-meta">
@@ -679,11 +675,13 @@ const loadThreeJs = async () => {
  * silently stops applying fallthrough attributes to the wrapper.
  */
 import MobileMessageActions from './MobileMessageActions.vue';
+import MessageMetadataTags from './MessageMetadataTags.vue';
 
 export default {
   name: 'MessageItem',
   components: {
     MobileMessageActions,
+    MessageMetadataTags,
     ProviderSetup,
     AgntFlashCard,
     SubChatCard,
@@ -3808,24 +3806,8 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
   max-width: 100%;
 }
 
-.message-metadata {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 span.nodeLabel p {
   font-size: var(--font-size-sm) !important;
-}
-
-.metadata-tag {
-  font-size: 0.7em;
-  padding: 4px 12px;
-  background: rgba(127, 129, 147, 0.1);
-  border-radius: 12px;
-  color: var(--color-med-navy);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
 }
 
 .message-time {

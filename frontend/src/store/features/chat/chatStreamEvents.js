@@ -4,6 +4,29 @@ import { dispatchGlobalFrontendEvent } from '@/services/globalFrontendEvents.js'
 /** Shown under a reply that was repeated from memory instead of asked of a model. */
 export const ANSWERED_FROM_MEMORY_TAG = 'Answered from memory';
 
+export function formatModelFallbackTag(data) {
+  const fromModel = data?.from?.model || '';
+  const toModel = data?.to?.model || '';
+  const cat = data?.category ? ` (${data.category})` : '';
+  if (fromModel && toModel && fromModel !== toModel) return `Fallback: ${fromModel} → ${toModel}${cat}`;
+  if (toModel) return `Fallback: ${toModel}${cat}`;
+  return `Model fallback${cat}`;
+}
+
+export function formatModelRefusalTag(data) {
+  return data?.category ? `Model refusal (${data.category})` : 'Model refusal';
+}
+
+function resolveAssistantMessageId(state, conversationId, explicitId) {
+  if (explicitId) return explicitId;
+  const messages = state?.conversations?.[conversationId]?.messages;
+  if (!Array.isArray(messages)) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'assistant' && messages[i]?.id) return messages[i].id;
+  }
+  return null;
+}
+
 /**
  * Handle stream events scoped to a specific conversation.
  * All mutations target the conversation slot, not global state.
@@ -67,6 +90,28 @@ export function handleScopedStreamEvent({ commit, state, dispatch }, eventName, 
         tag: ANSWERED_FROM_MEMORY_TAG,
       });
       break;
+    case 'provider_fallback': {
+      const messageId = resolveAssistantMessageId(state, conversationId, data?.assistantMessageId);
+      if (messageId) {
+        commit('SCOPED_ADD_MESSAGE_METADATA', {
+          conversationId,
+          messageId,
+          tag: formatModelFallbackTag(data),
+        });
+      }
+      break;
+    }
+    case 'model_refusal': {
+      const messageId = resolveAssistantMessageId(state, conversationId, data?.assistantMessageId);
+      if (messageId) {
+        commit('SCOPED_ADD_MESSAGE_METADATA', {
+          conversationId,
+          messageId,
+          tag: formatModelRefusalTag(data),
+        });
+      }
+      break;
+    }
     case 'content_delta':
       commit('SCOPED_APPEND_MESSAGE_CONTENT', {
         conversationId,
