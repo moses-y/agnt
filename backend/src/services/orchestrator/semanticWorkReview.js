@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createLlmClient } from '../ai/LlmService.js';
 import { createLlmAdapter } from './llmAdapters.js';
 import { resolvePeerModel, modelFamilyOf } from './peerModelResolver.js';
+import { runToolEquippedVerification } from './swarm/toolEquippedVerifier.js';
 
 const REVIEW_SYSTEM_PROMPT =
   'Review completion independently, not politeness. Return JSON only: ' +
@@ -84,13 +85,49 @@ async function invokeReviewer({ provider, model, work, history, authority, creat
 
 /** Semantic review is judgment, not deterministic proof. Worker prose has no authority. */
 export async function reviewWorkSemantics(
-  { work, history, authority, signal, reviewerRuntime = null },
+  { work, history, authority, signal, reviewerRuntime = null, enableTools = false, workspaceRoot = null, sprintContract = null, includeBrowser = false },
   deps = {},
 ) {
   signal?.throwIfAborted();
   const workerRuntime = history?.runtimeSelection || {};
   if (!workerRuntime.provider || !workerRuntime.model) {
     throw new Error('Pinned reviewer runtime required');
+  }
+
+  if (enableTools === true) {
+    const verifyRunner = deps.runToolEquippedVerification || runToolEquippedVerification;
+    const verified = await verifyRunner({
+      prompt: JSON.stringify({
+        objective: work.objective,
+        finalResponse: history.finalContent,
+        transcript: history.messages.slice(-40),
+      }),
+      systemPrompt: REVIEW_SYSTEM_PROMPT,
+      userId: work.owner_id,
+      authToken: authority?.authToken || null,
+      builderProvider: workerRuntime.provider,
+      builderModel: workerRuntime.model,
+      goalId: work.id || null,
+      workspaceRoot,
+      sprintContract,
+      includeBrowser,
+      signal,
+    });
+    signal?.throwIfAborted();
+    const review = parseReviewVerdict(verified.text);
+    return {
+      ...review,
+      kind: 'tool_verified_judgment',
+      targetVersion: createHash('sha256').update(JSON.stringify(history.messages)).digest('hex'),
+      usage: null,
+      crossFamily: Boolean(verified.verificationEvidence?.crossFamily),
+      reviewerRuntime: {
+        provider: verified.verificationEvidence?.provider || workerRuntime.provider,
+        model: verified.verificationEvidence?.model || workerRuntime.model,
+      },
+      workerRuntime: { provider: workerRuntime.provider, model: workerRuntime.model },
+      verificationEvidence: verified.verificationEvidence || null,
+    };
   }
 
   const createClient = deps.createLlmClient || createLlmClient;

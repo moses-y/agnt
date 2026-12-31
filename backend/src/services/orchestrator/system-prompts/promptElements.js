@@ -95,6 +95,7 @@ export const ORCHESTRATOR_RESIDENT_GROUPS = [
   'canvas',
   'appearance',
   'tasks',
+  'swarm',
   // NOT 'browser' AND NOT 'computer' — DELIBERATELY ON INTENT, NEVER RESIDENT.
   //
   // Both drive something the user can see: a real browser window, or the
@@ -169,6 +170,11 @@ export const DEFERRED_MODE_RESIDENT_TOOLS = Object.freeze([
   'mention_agent',
   'start_chat',
   'continue_chat',
+  // In-turn ephemeral subagents and adversarial critique.
+  'spawn_subagent',
+  'wait_subagents',
+  'critique_work',
+  'reconcile_worktrees',
   // Memory and history (instructed by the HISTORY AND MEMORY section).
   'save_agent_memory',
   'get_agent_memories',
@@ -265,6 +271,22 @@ export const RESIDENT_GATED_ELEMENTS = [
       'read_file', 'write_file', 'file_operations',
       'agnt_tools', 'execute_custom_agnt_tool',
     ),
+  },
+  {
+    id: 'swarm_subagents',
+    label: 'In-turn subagents & adversarial critique',
+    tools: ['spawn_subagent', 'wait_subagents', 'critique_work', 'reconcile_worktrees'],
+    text: [
+      'IN-TURN SUBAGENTS & ADVERSARIAL CRITIQUE:',
+      '- Use `spawn_subagent` + `wait_subagents` to fan out parallel work inside a turn without polluting this context:',
+      '  • `explorer`: fast, read-only codebase/web research returning distilled file:line findings.',
+      '  • `critic`: isolated cross-family skeptical reviewer with read-only + verification tools.',
+      '  • `worker`: scoped implementer isolated in its own Git worktree when editing a repo (converge with `reconcile_worktrees`).',
+      '- Use `critique_work` for structured bias elimination:',
+      '  • `mode: "cross_model_critic"` for high-stakes verification (+ optional `auto_fix: true` clean-context fix loop).',
+      '  • `mode: "competing_hypotheses"` for hard bugs or architecture choices (parallel explorers challenged by a cross-family synthesizer).',
+    ].join('\n'),
+    gate: (g) => g.hasAny('spawn_subagent', 'critique_work'),
   },
   {
     id: 'mcp_tool_use',

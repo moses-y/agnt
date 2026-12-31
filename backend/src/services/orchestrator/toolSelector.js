@@ -69,6 +69,11 @@ export const DEFAULT_TOOLS = new Set([
   'start_chat',
   // ...and carry it on: the user's answer to a sub-chat that asked a question.
   'continue_chat',
+  // In-turn ephemeral subagents and adversarial critique (available in every chat).
+  'spawn_subagent',
+  'wait_subagents',
+  'critique_work',
+  'reconcile_worktrees',
   'get_agnt_api',
   'activate_skill',
   'execute_javascript',
@@ -288,6 +293,12 @@ export const TOOL_GROUPS = {
     'update_widget_config',
     'load_widget',
   ],
+  swarm: [
+    'spawn_subagent',
+    'wait_subagents',
+    'critique_work',
+    'reconcile_worktrees',
+  ],
 };
 
 /**
@@ -358,6 +369,7 @@ export const GROUP_TRIGGERS = {
   // into Notepad" -- desktop control requests rarely say "computer".
   computer: /\b(desktops?|computers?|screens?|apps?|applications?|click(?:ing)?|typ(?:e|ing)|keyboards?|mouse|clipboards?|copy\s*(?:and\s*)?paste|screenshots?|open\s+(?:\w+\s+)?(?:app|application|program)|native\s+apps?)\b/i,
   canvas: /\b(canvas|workspaces?|widgets?|windows?|panes?|tabs?|open\s+(?:the\s+)?(?:traces|goals|dashboard|memory|artifacts)|looking\s+at|on\s+(?:my|the)\s+screen)\b/i,
+  swarm: /\b(swarms?|subagents?|critiques?|critics?|explorers?|worktrees?|adversarial|competing\s+hypothes(?:is|es)|cross[- ]model|reconcile)\b/i,
   mcp: /\b(mcp|mcps|model\s*context\s*protocols?)\b/i,
 };
 
@@ -385,6 +397,7 @@ export const GROUP_DESCRIPTIONS = {
   browser: 'Drive a real browser with one tool: fast deterministic verbs by default, a whole-task autonomous agent via action="run", raw Python/CDP via action="script"',
   computer: 'Drive this computer with one tool: list windows and apps, observe a window\'s accessibility tree, then click, type, use menus, keys and the clipboard on real native applications',
   canvas: 'See and arrange the Workspaces page: read open widget windows, inspect their contents, open/close/move them',
+  swarm: 'In-turn ephemeral subagents (explorer/critic/worker), cross-model adversarial critique, competing-hypotheses investigation, and isolated Git worktree reconciliation',
   mcp: 'Tools exposed by your configured MCP servers (mcp__<server>__<tool>)',
 };
 

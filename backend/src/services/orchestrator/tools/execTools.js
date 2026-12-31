@@ -31,6 +31,27 @@ async function _getCodeTools() {
   return _codeToolsMod;
 }
 
+async function resolveScopedWorkspaceRoot(context) {
+  if (typeof context?.workspaceRoot === 'string' && context.workspaceRoot.trim()) {
+    return path.resolve(context.workspaceRoot.trim());
+  }
+  const { getWorkspaceRootPath } = await _getCodeTools();
+  return getWorkspaceRootPath();
+}
+
+async function checkReadOnlyVerifyShell(command, context) {
+  if (context?.readOnlyVerifyShell !== true) return null;
+  const { checkVerifyCommand } = await import('../swarm/verifyCommandGuard.js');
+  const guard = checkVerifyCommand(command);
+  if (guard.allowed) return null;
+  return JSON.stringify({
+    success: false,
+    verify_guard_blocked: true,
+    error: `Command blocked in read-only verification mode: ${guard.reason}.`,
+    command,
+  });
+}
+
 export const execTools = {
 
   execute_javascript_code: {
@@ -88,8 +109,7 @@ export const execTools = {
       // Resolve workspace path for NODE_PATH (cached import)
       let workspaceCwd;
       try {
-        const { getWorkspaceRootPath } = await _getCodeTools();
-        workspaceCwd = await getWorkspaceRootPath();
+        workspaceCwd = await resolveScopedWorkspaceRoot(context);
         const workspaceNodeModules = path.join(workspaceCwd, 'node_modules');
         env.NODE_PATH = env.NODE_PATH
           ? workspaceNodeModules + path.delimiter + env.NODE_PATH
@@ -217,12 +237,14 @@ export const execTools = {
         isAsyncToolExecution: context?.isAsyncToolExecution === true,
       });
 
+      const verifyGuardError = await checkReadOnlyVerifyShell(command, context);
+      if (verifyGuardError) return verifyGuardError;
+
       // Resolve workspace root as default cwd (cached import)
       let resolvedCwd = cwd;
       let workspaceRoot;
       try {
-        const { getWorkspaceRootPath } = await _getCodeTools();
-        workspaceRoot = await getWorkspaceRootPath();
+        workspaceRoot = await resolveScopedWorkspaceRoot(context);
         if (cwd === '.') {
           resolvedCwd = workspaceRoot;
         }

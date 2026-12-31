@@ -108,6 +108,11 @@ const REGISTRY = {
   start_chat: { capabilities: [], sink: [] },
   // Sends the user's answer into a sub-chat as its next turn; same as start_chat.
   continue_chat: { capabilities: [], sink: [] },
+  // Spawns and coordinates ephemeral subagents and critique passes.
+  spawn_subagent: { capabilities: [], sink: [] },
+  wait_subagents: { capabilities: [], sink: [] },
+  critique_work: { capabilities: [], sink: [] },
+  reconcile_worktrees: { capabilities: ['shell'], sink: ['repo_path', 'gate_commands'] },
   analyze_image: { capabilities: [], sink: [] },
   generate_image: { capabilities: [], sink: [] },
 

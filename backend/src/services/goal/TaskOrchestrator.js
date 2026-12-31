@@ -19,6 +19,15 @@ import { taskOrchestratorAutonomousMethods } from './TaskOrchestratorAutonomous.
 import { taskOrchestratorLifecycleMethods } from './TaskOrchestratorLifecycle.js';
 import { TaskFeed, goalFeedEnabled } from './feed/TaskFeed.js';
 import { getGoalBoardToolSchemas } from './feed/goalBoardTools.js';
+import {
+  prepareGoalSwarmExecution,
+  provisionWaveWorktrees,
+  cleanupFailedWorktree,
+  reconcileWaveWorktrees,
+  buildTaskSwarmBriefContext,
+  formatSwarmPromptSections,
+  evaluateMergeForwardGate,
+} from './taskOrchestratorSwarm.js';
 
 
 
@@ -177,6 +186,9 @@ class TaskOrchestrator {
         return;
       }
 
+      const { pausedForApproval, swarmConfig, allowedByRefGate, isolatedRepoRoot } = await prepareGoalSwarmExecution(goalId, userId, tasks);
+      if (pausedForApproval) return;
+
       // Group tasks by order_index for parallel execution
       const taskGroups = new Map();
       for (const task of tasks) {
@@ -211,7 +223,9 @@ class TaskOrchestrator {
               if (output) previousGroupOutputs = output;
             } catch { /* ignore parse errors */ }
           } else {
-            tasksToExecute.push(task);
+            if (!allowedByRefGate || allowedByRefGate.has(task.id)) {
+              tasksToExecute.push(task);
+            }
           }
         }
 
@@ -303,57 +317,53 @@ class TaskOrchestrator {
           if (executableTasks.length === 0) break;
 
           if (executableTasks.length === 1) {
-            // Single task — run directly
+            const waveWts = provisionWaveWorktrees(isolatedRepoRoot, executableTasks, swarmConfig);
+            const worktree = waveWts.get(executableTasks[0].id) || null;
             try {
-              const taskOutputs = await this.executeTask(executableTasks[0], userId, previousGroupOutputs, provider, model, signal);
-              if (taskOutputs) {
-                previousGroupOutputs = taskOutputs;
-                console.log(`[TaskOrchestrator] Task ${executableTasks[0].id} completed with outputs for next group`);
+              const execOpts = worktree ? { worktree, swarmConfig } : undefined;
+              const taskOutputs = await this.executeTask(executableTasks[0], userId, previousGroupOutputs, provider, model, signal, execOpts);
+              if (worktree && isolatedRepoRoot) {
+                await reconcileWaveWorktrees(goalId, isolatedRepoRoot, [{ id: executableTasks[0].id, label: executableTasks[0].title, worktreePath: worktree.path, branch: worktree.branch, baseCommit: worktree.baseCommit }], swarmConfig, orderIndex);
               }
+              if (taskOutputs) previousGroupOutputs = taskOutputs;
             } catch (error) {
-              if (this._isCancellation(error)) {
-                console.log(`Goal ${goalId} cancelled during task ${executableTasks[0].id} — ending execution`);
-                return;
-              }
+              cleanupFailedWorktree(isolatedRepoRoot, worktree);
+              if (this._isCancellation(error)) return;
               console.error(`Error executing task ${executableTasks[0].id}:`, error);
               await TaskModel.updateStatus(executableTasks[0].id, 'failed');
               stopGoal = true;
               break;
             }
           } else {
-            // Multiple tasks in this wave — run them in parallel
             console.log(`[TaskOrchestrator] Running ${executableTasks.length} tasks in parallel (order_index: ${orderIndex})`);
+            const waveWorktrees = provisionWaveWorktrees(isolatedRepoRoot, executableTasks, swarmConfig);
             const results = await Promise.allSettled(
-              executableTasks.map(task => this.executeTask(task, userId, previousGroupOutputs, provider, model, signal))
+              executableTasks.map((task) => {
+                const wt = waveWorktrees.get(task.id) || null;
+                return this.executeTask(task, userId, previousGroupOutputs, provider, model, signal, wt ? { worktree: wt, swarmConfig } : undefined);
+              })
             );
 
-            // Collect outputs from all parallel tasks
             const groupOutputs = [];
+            const completedWorkers = [];
             let hasFailure = false;
             let cancelled = false;
             for (let i = 0; i < results.length; i++) {
               const result = results[i];
+              const wt = waveWorktrees.get(executableTasks[i].id) || null;
               if (result.status === 'fulfilled' && result.value) {
-                groupOutputs.push({
-                  taskId: executableTasks[i].id,
-                  taskTitle: executableTasks[i].title,
-                  ...result.value,
-                });
+                groupOutputs.push({ taskId: executableTasks[i].id, taskTitle: executableTasks[i].title, ...result.value });
+                if (wt) completedWorkers.push({ id: executableTasks[i].id, label: executableTasks[i].title, worktreePath: wt.path, branch: wt.branch, baseCommit: wt.baseCommit });
               } else if (result.status === 'rejected') {
-                if (this._isCancellation(result.reason)) {
-                  cancelled = true;
-                  continue;
-                }
+                cleanupFailedWorktree(isolatedRepoRoot, wt);
+                if (this._isCancellation(result.reason)) { cancelled = true; continue; }
                 console.error(`Error executing parallel task ${executableTasks[i].id}:`, result.reason);
                 await TaskModel.updateStatus(executableTasks[i].id, 'failed');
                 hasFailure = true;
               }
             }
-
-            if (cancelled) {
-              console.log(`Goal ${goalId} cancelled during parallel task execution — ending execution`);
-              return;
-            }
+            if (cancelled) return;
+            await reconcileWaveWorktrees(goalId, isolatedRepoRoot, completedWorkers, swarmConfig, orderIndex);
 
             // Merge parallel outputs for the next group
             if (groupOutputs.length > 0) {
@@ -435,7 +445,7 @@ class TaskOrchestrator {
   }
 
 
-  static async executeTask(task, userId, previousTaskOutputs = null, provider = null, model = null, signal = null) {
+  static async executeTask(task, userId, previousTaskOutputs = null, provider = null, model = null, signal = null, execOptions = null) {
     console.log(`[TaskOrchestrator] Executing task: ${task.title} (ID: ${task.id})`);
 
     // The caller already claimed this task; this keeps that claim from lapsing
@@ -456,22 +466,18 @@ class TaskOrchestrator {
       }
 
       // Step 2: Prepare task message for agent
-      console.log(`[TaskOrchestrator] Step 2: Preparing task message`);
-      const { reviewerFeedback } = (await GoalModel.getWorldState(task.goal_id)) || {};
-      const { feed, taskMessage } = await this._briefTask(task, userId, previousTaskOutputs, reviewerFeedback);
-      console.log(`[TaskOrchestrator] Step 2 Complete: Task message prepared`);
+      const { reviewerFeedback, briefExtra, workOpts } = await buildTaskSwarmBriefContext(task, execOptions);
+      const { feed, taskMessage } = await this._briefTask(task, userId, previousTaskOutputs, reviewerFeedback, briefExtra);
 
       // Step 3: Update task status to running with input data
-      console.log(`[TaskOrchestrator] Step 3: Updating task ${task.id} status to 'running'`);
       const taskInput = {
         message: taskMessage,
         previousOutputs: previousTaskOutputs,
         agent: { id: agent.id, name: agent.name },
+        ...(execOptions?.worktree ? { worktree: { path: execOptions.worktree.path, branch: execOptions.worktree.branch } } : {}),
       };
       await TaskModel.updateStatus(task.id, 'running', 0, new Date().toISOString(), null, taskInput);
-      console.log(`[TaskOrchestrator] Step 3 Complete: Task ${task.id} marked as running with input data`);
 
-      // Broadcast task running
       broadcastToUser(userId, RealtimeEvents.GOAL_TASK_UPDATED, {
         goalId: task.goal_id,
         taskId: task.id,
@@ -480,15 +486,9 @@ class TaskOrchestrator {
         agentName: agent.name,
       });
 
-      // Step 4: Work the task to completion, like the chat does: one
-      // conversation that keeps going until the work passes its own review.
-      // The agent continues when it runs out of tool rounds, and fixes what the
-      // reviewer found by building on its own work (it sees everything it
-      // already did) instead of starting over blind. Bounded by
-      // TASK_WORK_TURNS so a task that cannot pass still ends.
-      console.log(`[TaskOrchestrator] Step 4: Executing task via agent ${agent.name}`);
+      // Step 4: Work the task to completion
       const ledgerCtx = { origin: 'goal_task', originId: task.goal_id };
-      const { result, review } = await this._workTask(task, agent, taskMessage, userId, provider, model, signal, ledgerCtx, feed);
+      const { result, review } = await this._workTask(task, agent, taskMessage, userId, provider, model, signal, ledgerCtx, feed, workOpts);
       console.log(`[TaskOrchestrator] Step 4 Complete: Agent finished working the task`);
 
       if (review.rejected) {
@@ -576,7 +576,7 @@ class TaskOrchestrator {
    * and an outage must not burn the retry.
    * @returns {Promise<{rejected:boolean, code?:string, feedback?:string, needsInput?:{what:string,why:string}}>}
    */
-  static async _reviewTaskResult(task, result, userId, provider, model) {
+  static async _reviewTaskResult(task, result, userId, provider, model, workOpts = null) {
     const needsInputReview = (needsInput) => ({
       rejected: true,
       code: 'NEEDS_INPUT',
@@ -588,13 +588,22 @@ class TaskOrchestrator {
       const goal = await GoalModel.findOne(task.goal_id);
       const output = { content: result?.content, toolExecutions: result?.tool_executions || [] };
       const reviewed = { ...task, status: 'completed', error: null, output };
+      const verifyOptions = workOpts?.workspaceRoot || workOpts?.sprintContract
+        ? {
+          verifyWithTools: true,
+          workspaceRoot: workOpts.workspaceRoot || null,
+          sprintContract: workOpts.sprintContract || null,
+        }
+        : null;
       if (selfReportedBlock) {
         if (!String(result?.content || '').trim()) return { rejected: false };
         const graded = await GoalEvaluator.aiEvaluateTaskOutput(reviewed, output, goal?.success_criteria || {}, userId, provider, model);
         const needsInput = parseNeedsInput(graded?.needsInput);
         return needsInput ? needsInputReview(needsInput) : { rejected: false };
       }
-      const graded = await GoalEvaluator.evaluateTask(reviewed, goal?.success_criteria || {}, userId, provider, model);
+      const graded = verifyOptions
+        ? await GoalEvaluator.evaluateTask(reviewed, goal?.success_criteria || {}, userId, provider, model, null, verifyOptions)
+        : await GoalEvaluator.evaluateTask(reviewed, goal?.success_criteria || {}, userId, provider, model);
       const code = taskEvaluationRejection(graded);
       if (!code || code === 'EVALUATION_UNAVAILABLE' || graded?.criteriaMet?.evaluated === false) return { rejected: false };
       if (graded.needsInput) return needsInputReview(graded.needsInput);
@@ -631,11 +640,11 @@ class TaskOrchestrator {
    * output is passed only when the board has nothing from that step, so a task
    * never starts knowing less than it used to.
    */
-  static async _briefTask(task, userId, previousTaskOutputs, reviewerFeedback) {
+  static async _briefTask(task, userId, previousTaskOutputs, reviewerFeedback, extra = null) {
     const board = await this._openTaskFeed(task, userId);
-    if (!board) return { feed: null, taskMessage: this.prepareTaskMessage(task, previousTaskOutputs, reviewerFeedback) };
+    if (!board) return { feed: null, taskMessage: this.prepareTaskMessage(task, previousTaskOutputs, reviewerFeedback, null, extra) };
     const handOff = board.coversUpstream ? null : previousTaskOutputs;
-    return { feed: board.feed, taskMessage: this.prepareTaskMessage(task, handOff, reviewerFeedback, board.briefing) };
+    return { feed: board.feed, taskMessage: this.prepareTaskMessage(task, handOff, reviewerFeedback, board.briefing, extra) };
   }
 
   /**
@@ -667,12 +676,15 @@ class TaskOrchestrator {
     }
   }
 
-  static prepareTaskMessage(task, previousTaskOutputs, reviewerFeedback = [], boardBriefing = null) {
+  static prepareTaskMessage(task, previousTaskOutputs, reviewerFeedback = [], boardBriefing = null, extra = null) {
     let message = `TASK ASSIGNMENT:
 Title: ${task.title}
 Description: ${task.description}
 
 OBJECTIVE: Complete this task using your assigned tools. Provide clear, actionable results.`;
+
+    const swarmSections = formatSwarmPromptSections(extra);
+    if (swarmSections) message += `\n\n${swarmSections}`;
 
     if (Array.isArray(reviewerFeedback) && reviewerFeedback.length) {
       message += `
@@ -719,15 +731,23 @@ Begin working on this task now.`;
    * produced in an earlier turn still counts.
    * @returns {Promise<{result:object, review:object}>}
    */
-  static async _workTask(task, agent, taskMessage, userId, provider, model, signal, ledgerCtx, feed = null) {
+  static async _workTask(task, agent, taskMessage, userId, provider, model, signal, ledgerCtx, feed = null, workOpts = null) {
     const allToolExecutions = [];
     let conversation = null;
     let nextMessage = taskMessage;
     let result = null;
     let review = { rejected: true, code: 'NOT_RUN', feedback: 'The task did not run.' };
     const taskConversationId = task?.id ? `goal-task:${task.id}` : null;
+    const cleanContextFix = workOpts?.cleanContextFix === true;
+    const mergeForwardMode = workOpts?.mergeForwardMode === true;
     for (let turn = 1; turn <= TASK_WORK_TURNS; turn++) {
-      result = await this.executeTaskViaAgentChat(agent, nextMessage, userId, provider, model, signal, ledgerCtx, { priorMessages: conversation, conversationId: taskConversationId, ...(feed ? { feed } : {}) });
+      const chatOpts = {
+        priorMessages: conversation,
+        conversationId: taskConversationId,
+        ...(feed ? { feed } : {}),
+        ...(workOpts?.workspaceRoot ? { workspaceRoot: workOpts.workspaceRoot } : {}),
+      };
+      result = await this.executeTaskViaAgentChat(agent, nextMessage, userId, provider, model, signal, ledgerCtx, chatOpts);
       allToolExecutions.push(...(result.tool_executions || []));
       result = { ...result, tool_executions: [...allToolExecutions] };
       conversation = result.messages || null;
@@ -745,16 +765,31 @@ Begin working on this task now.`;
         nextMessage = CONTINUE_WORK_MESSAGE;
         continue;
       }
-      review = await this._reviewTaskResult(task, result, userId, provider, model);
+
+      if (mergeForwardMode) {
+        review = await evaluateMergeForwardGate(workOpts, signal);
+        if (!review.rejected || lastTurn) break;
+        conversation = cleanContextFix ? null : conversation;
+        nextMessage = cleanContextFix
+          ? `${taskMessage}\n\nCLEAN-CONTEXT FIX (deterministic gate failed):\n${review.feedback}`
+          : `${FIX_WORK_PREFIX}\n${review.feedback}`;
+        continue;
+      }
+
+      review = await this._reviewTaskResult(task, result, userId, provider, model, workOpts);
       if (!review.rejected || review.code === 'NEEDS_INPUT' || lastTurn) break;
-      console.log(`[TaskOrchestrator] Task ${task.id} did not pass review (${review.code}, turn ${turn}) — fixing in the same conversation`);
-      nextMessage = `${FIX_WORK_PREFIX}\n${review.feedback}`;
+      if (cleanContextFix) {
+        conversation = null;
+        nextMessage = `${taskMessage}\n\nCLEAN-CONTEXT FIX PASS (independent reviewer found blocking issues in the previous attempt — inspect current files directly and resolve every point):\n${review.feedback}`;
+      } else {
+        console.log(`[TaskOrchestrator] Task ${task.id} did not pass review (${review.code}, turn ${turn}) — fixing in the same conversation`);
+        nextMessage = `${FIX_WORK_PREFIX}\n${review.feedback}`;
+      }
     }
     return { result, review };
   }
 
-
-  static async executeTaskViaAgentChat(agent, taskMessage, userId, reqProvider = null, reqModel = null, signal = null, ledgerCtx = null, { priorMessages = null, feed = null, conversationId = null } = {}) {
+  static async executeTaskViaAgentChat(agent, taskMessage, userId, reqProvider = null, reqModel = null, signal = null, ledgerCtx = null, { priorMessages = null, feed = null, conversationId = null, workspaceRoot = null } = {}) {
     console.log(`[TaskOrchestrator] Sending task to agent ${agent.name} via chat`);
 
     try {
@@ -841,6 +876,7 @@ Begin working on this task now.`;
           agentId: agent.id,
           agentName: agent.name,
           ...(conversationId ? { conversationId } : {}),
+          ...(workspaceRoot ? { workspaceRoot } : {}),
         },
         // PRD-122: attribute this call's spend to whatever caused it.
         //

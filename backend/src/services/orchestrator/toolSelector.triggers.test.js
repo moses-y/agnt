@@ -36,6 +36,7 @@ const PLURAL_PROBES = {
   tasks: [['email', 'emails'], ['invoice', 'invoices'], ['task', 'tasks'], ['routine', 'routines'], ['reply', 'replies'], ['order', 'orders']],
   browser: [['browser', 'browsers'], ['website', 'websites'], ['url', 'urls']],
   canvas: [['widget', 'widgets'], ['window', 'windows'], ['tab', 'tabs'], ['pane', 'panes']],
+  swarm: [['swarm', 'swarms'], ['subagent', 'subagents'], ['critique', 'critiques'], ['critic', 'critics'], ['explorer', 'explorers'], ['worktree', 'worktrees']],
   mcp: [['mcp', 'mcps']],
   computer: [['desktop', 'desktops'], ['computer', 'computers'], ['app', 'apps'], ['keyboard', 'keyboards'], ['clipboard', 'clipboards']],
 };

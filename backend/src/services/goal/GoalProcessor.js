@@ -4,6 +4,8 @@ import { databaseRepository } from '../authorization/ScopeRepository.js';
 import { recordTeamRunner } from '../authorization/ResourceCreators.js';
 import TaskModel from '../../models/TaskModel.js';
 import { checklistOf } from './goalChecklist.js';
+import { parseSprintContract } from '../orchestrator/swarm/sprintContract.js';
+import { buildInventoryGraph, LARGE_SCALE_THRESHOLD } from '../orchestrator/swarm/largeScaleFanout.js';
 import { getProviderConfig } from '../ai/providerConfigs.js';
 import fs from 'fs/promises';
 import path from 'path';
@@ -106,6 +108,10 @@ class GoalProcessor {
       console.log(`[GoalProcessor] Step 3: Creating ${analysis.taskBreakdown.length} tasks`);
       const tasks = await this._createTasks(goalId, analysis.taskBreakdown);
       console.log(`[GoalProcessor] Step 3 Complete: Created ${tasks.length} tasks for goal ${goalId}`);
+
+      // Step 3b: Persist compiled sprint contracts + upfront inventory/dependency
+      // graph (and large-scale fan-out reference slice metadata when >= 10 tasks).
+      await this._persistPlanContractsAndGraph(goalId, analysis, tasks);
 
       // Log task details
       tasks.forEach((task, index) => {
@@ -295,7 +301,12 @@ Respond with ONLY a valid JSON object (no markdown, no extra text) containing:
   "successCriteria": {
     "deliverables": ["list", "of", "expected", "outputs"],
     "qualityChecks": ["validation", "criteria"],
-    "checklist": ["A concrete, yes/no-checkable statement the finished work must satisfy"]
+    "checklist": ["A concrete, yes/no-checkable statement the finished work must satisfy"],
+    "sprintContract": {
+      "deliverables": ["concrete artifact or file paths"],
+      "acceptanceChecks": ["machine-checkable or inspectable assertions verified against real files/state"],
+      "verificationCommands": ["optional fast deterministic build/test command"]
+    }
   },
   "taskBreakdown": [
     {
@@ -304,7 +315,8 @@ Respond with ONLY a valid JSON object (no markdown, no extra text) containing:
       "requiredTools": ["tool-type-from-available-list"],
       "dependencies": [],
       "estimatedDuration": 30,
-      "orderIndex": 0
+      "orderIndex": 0,
+      "isReferenceSlice": false
     }
   ]
 }
@@ -387,6 +399,10 @@ Rules:
       // off against. Normalised (trimmed, deduped, capped); when the model
       // omitted it, derived from deliverables and quality checks.
       analysis.successCriteria.checklist = checklistOf(analysis.successCriteria).map((item) => item.text);
+      const parsedContract = parseSprintContract(analysis.successCriteria.sprintContract);
+      if (parsedContract) {
+        analysis.successCriteria.sprintContract = parsedContract;
+      }
 
       // Validate each task and ensure tool types are valid
       analysis.taskBreakdown = analysis.taskBreakdown.map((task, index) => ({
@@ -398,6 +414,8 @@ Rules:
         dependencies: Array.isArray(task.dependencies) ? task.dependencies : [],
         estimatedDuration: task.estimatedDuration || 30,
         orderIndex: task.orderIndex !== undefined ? task.orderIndex : index,
+        ...(task.isReferenceSlice === true ? { isReferenceSlice: true } : {}),
+        ...(parseSprintContract(task.sprintContract) ? { sprintContract: parseSprintContract(task.sprintContract) } : {}),
       }));
 
       console.log('Validated analysis:', analysis);
@@ -455,6 +473,60 @@ Rules:
 
     console.log(`Successfully created ${createdTasks.length} tasks`);
     return createdTasks;
+  }
+
+  /**
+   * Persist per-task sprint contracts and the upfront inventory/dependency DAG
+   * into goal world_state. Never fails goal creation if persistence errors.
+   */
+  static async _persistPlanContractsAndGraph(goalId, analysis, tasks) {
+    try {
+      if (typeof GoalModel.getWorldState !== 'function' || typeof GoalModel.updateWorldState !== 'function') return;
+      const existing = (await GoalModel.getWorldState(goalId)) || {};
+      const sprintContracts = { ...(existing.sprintContracts || {}) };
+      for (let i = 0; i < tasks.length; i += 1) {
+        const planned = analysis?.taskBreakdown?.[i];
+        if (planned?.sprintContract) {
+          sprintContracts[tasks[i].id] = planned.sprintContract;
+        }
+      }
+
+      let inventoryGraph = null;
+      try {
+        inventoryGraph = buildInventoryGraph(
+          tasks.map((t, idx) => ({
+            id: t.id,
+            title: t.title,
+            dependencies: t.dependencies || [],
+            status: t.status || 'pending',
+            isReferenceSlice: analysis?.taskBreakdown?.[idx]?.isReferenceSlice === true,
+          })),
+        );
+      } catch (graphErr) {
+        console.warn(`[GoalProcessor] Could not build inventory DAG for goal ${goalId}: ${graphErr.message}`);
+      }
+
+      const nextState = {
+        ...existing,
+        ...(Object.keys(sprintContracts).length > 0 ? { sprintContracts } : {}),
+        ...(inventoryGraph ? { inventoryGraph } : {}),
+      };
+
+      if (tasks.length >= LARGE_SCALE_THRESHOLD && !nextState.swarmConfig) {
+        const refIdx = (analysis?.taskBreakdown || []).findIndex((t) => t?.isReferenceSlice === true);
+        const refTask = tasks[refIdx >= 0 ? refIdx : 0];
+        nextState.swarmConfig = {
+          critiqueMode: 'large_scale_fanout',
+          isolateWorktrees: true,
+          referenceSliceTaskId: refTask?.id || null,
+          referenceSliceApproved: false,
+        };
+      }
+
+      await GoalModel.updateWorldState(goalId, nextState);
+    } catch (err) {
+      console.warn(`[GoalProcessor] Could not persist sprint contracts / inventory graph for goal ${goalId}: ${err.message}`);
+    }
   }
 }
 

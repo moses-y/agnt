@@ -191,25 +191,32 @@ const PATH_SERIALIZED_TOOLS = new Set(['read_file', 'write_file', 'edit_file']);
  * Thin wrapper: acquires the per-path lock for path-scoped tools, then runs the
  * real implementation. Every other tool dispatches straight through.
  */
-export async function executeCodeFunction(name, args) {
+async function resolveEffectiveWorkspaceRoot(context) {
+  if (typeof context?.workspaceRoot === 'string' && context.workspaceRoot.trim()) {
+    return path.resolve(context.workspaceRoot.trim());
+  }
+  return getWorkspaceRoot(context?.userId);
+}
+
+export async function executeCodeFunction(name, args, context = null) {
   if (hostedToolBoundaryRequired()) {
     const { isolatedFileCall } = await import('../security/toolFiles.js');
     return isolatedFileCall('code-file', name, args);
   }
   if (!PATH_SERIALIZED_TOOLS.has(name) || typeof args?.path !== 'string') {
-    return executeCodeFunctionUnlocked(name, args);
+    return executeCodeFunctionUnlocked(name, args, context);
   }
 
   let key;
   try {
-    key = pathLockKey(validatePath(args.path, await getWorkspaceRoot()));
+    key = pathLockKey(validatePath(args.path, await resolveEffectiveWorkspaceRoot(context)));
   } catch {
     // Path is invalid (escapes the workspace, etc.). Run unlocked so the case
     // body raises the same error it always has, from the same place.
-    return executeCodeFunctionUnlocked(name, args);
+    return executeCodeFunctionUnlocked(name, args, context);
   }
 
-  return withPathLock(key, () => executeCodeFunctionUnlocked(name, args));
+  return withPathLock(key, () => executeCodeFunctionUnlocked(name, args, context));
 }
 
 // ------------------------------------------------------------ atomic write ---
@@ -319,9 +326,9 @@ function coerceEdits(raw) {
 
 const clipBlock = (s) => (s.length <= MAX_DIFF_BLOCK_CHARS ? s : `${s.slice(0, MAX_DIFF_BLOCK_CHARS)}…`);
 
-async function executeCodeFunctionUnlocked(name, args) {
+async function executeCodeFunctionUnlocked(name, args, context = null) {
   // Ensure workspace exists
-  const WORKSPACE_ROOT = await getWorkspaceRoot();
+  const WORKSPACE_ROOT = await resolveEffectiveWorkspaceRoot(context);
   await fs.mkdir(WORKSPACE_ROOT, { recursive: true });
 
   let result;

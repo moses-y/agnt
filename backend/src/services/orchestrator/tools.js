@@ -34,6 +34,7 @@ import { communicationTools } from './tools/communicationTools.js';
 import { platformTools } from './tools/platformTools.js';
 import { agentChatTools } from './tools/agentChatTools.js';
 import { mediaTools } from './tools/mediaTools.js';
+import { swarmTools } from './tools/swarmTools.js';
 
 
 
@@ -90,6 +91,7 @@ export const TOOLS = {
   ...platformTools,
   ...agentChatTools,
   ...mediaTools,
+  ...swarmTools,
 };
 
 
@@ -393,7 +395,7 @@ async function executeToolInner(toolName, args, authToken, context) {
     const codeToolNames = new Set(getCodeToolSchemas().map(s => s.function.name));
     if (codeToolNames.has(toolName)) {
       console.log(`Executing artifact/code tool: ${toolName}`);
-      return await executeCodeFunction(toolName, resolvedArgs);
+      return await executeCodeFunction(toolName, resolvedArgs, context);
     }
 
     const toolForgeToolNames = new Set(getToolForgeToolSchemas().map(s => s.function.name));

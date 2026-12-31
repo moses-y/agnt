@@ -21,7 +21,7 @@ import { getPlatformContextSection } from './platform-context.js';
 // separately from the ASSEMBLY (what order do the blocks go in?), which is
 // what this file owns. See promptElements.js for why the gates may only read
 // conversation-stable inputs.
-import { buildGateInputs, resolveResidentElements } from './promptElements.js';
+import { buildGateInputs, resolveResidentElements, RESIDENT_GATED_ELEMENTS } from './promptElements.js';
 // The canvas window manifest — which surfaces this turn is federating.
 import { listCanvasSurfaces } from '../pageContext.js';
 // Per-page detailed prompt content. Each module exports a function that
@@ -210,6 +210,11 @@ Tools are provided through the API tools parameter. Use exact tool names. Only u
   // discover_tools categories=["visualization"] — 2,670 tokens that were
   // resident on every turn for a capability used on a small minority of them.
   if (chatUiBlocks) add('charts', 'Chart guide', CHART_CHEATSHEET);
+
+  if (on('swarm_subagents')) {
+    const swarmEl = RESIDENT_GATED_ELEMENTS.find((el) => el.id === 'swarm_subagents');
+    if (swarmEl?.text) add('swarm_subagents', swarmEl.label, swarmEl.text);
+  }
 
   if (on('mcp_tool_use')) add('mcp_tool_use', 'MCP calling convention', MCP_TOOL_USE_RULES);
 

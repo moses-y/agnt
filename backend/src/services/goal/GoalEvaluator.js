@@ -6,6 +6,8 @@ import GoalEvaluationModel from '../../models/GoalEvaluationModel.js';
 import TaskEvaluationModel from '../../models/TaskEvaluationModel.js';
 import { acceptanceChecklistOf, checklistPrompt, parseChecklistVerdict } from './goalChecklist.js';
 import { parseNeedsInput, taskReviewPrompt } from './taskReview.js';
+import { buildSprintContract } from '../orchestrator/swarm/sprintContract.js';
+import { runToolEquippedVerification } from '../orchestrator/swarm/toolEquippedVerifier.js';
 import { createSession as createUnfirehoseSession, isEnabled as isUnfirehoseEnabled } from '../unfirehose/UnfirehoseLogger.js';
 import { getModelCost } from '../ai/providerConfigs.js';
 
@@ -56,10 +58,17 @@ class GoalEvaluator {
         }
       }
 
-      // Step 2: Evaluate each task
+      // Step 2: Evaluate each task (with tool-equipped verification & sprint contract)
+      const evalWorkspaceRoot = goal.world_state?.swarmConfig?.repoRoot || goal.world_state?.workspaceRoot || null;
       const taskEvaluations = [];
       for (const task of tasks) {
-        const taskEval = await this.evaluateTask(task, goal.success_criteria, userId, provider, model, accumulateUsage);
+        const sprintContract = buildSprintContract({ goal, task });
+        const taskEval = await this.evaluateTask(task, goal.success_criteria, userId, provider, model, accumulateUsage, {
+          verifyWithTools: true,
+          workspaceRoot: evalWorkspaceRoot,
+          sprintContract,
+          includeBrowser: goal.world_state?.swarmConfig?.includeBrowser === true,
+        });
         taskEvaluations.push(taskEval);
       }
 
@@ -71,7 +80,12 @@ class GoalEvaluator {
 
       // Step 4b: Check the acceptance checklist item by item, so the reviewer
       // signs off against a pre-checked list instead of reading raw output.
-      const checklist = await this.evaluateChecklist(goal, tasks, userId, provider, model, accumulateUsage);
+      const checklist = await this.evaluateChecklist(goal, tasks, userId, provider, model, accumulateUsage, {
+        verifyWithTools: true,
+        workspaceRoot: evalWorkspaceRoot,
+        sprintContract: buildSprintContract({ goal }),
+        includeBrowser: goal.world_state?.swarmConfig?.includeBrowser === true,
+      });
 
       // Step 5: Determine if goal passed
       const completionDecision = assessGoalCompletion({passed:scores.overall >= 70,scores,taskEvaluations,checklist},tasks);
@@ -167,11 +181,20 @@ class GoalEvaluator {
    * failing the whole evaluation or inventing a verdict.
    * @returns {Promise<Array<{id,text,met,evidence}>>}
    */
-  static async evaluateChecklist(goal, tasks, userId, provider = null, model = null, accumulateUsage = null) {
+  static async evaluateChecklist(goal, tasks, userId, provider = null, model = null, accumulateUsage = null, verifyOptions = null) {
     const checklist = acceptanceChecklistOf(goal.success_criteria, goal.world_state?.reviewerFeedback);
     if (!checklist.length) return [];
     try {
-      const raw = await this._complete(checklistPrompt(goal, checklist, tasks), 'You check work against a checklist. Return valid JSON only.', userId, provider, model, accumulateUsage, goal.id);
+      const raw = await this._complete(
+        checklistPrompt(goal, checklist, tasks),
+        'You check work against a checklist. Return valid JSON only.',
+        userId,
+        provider,
+        model,
+        accumulateUsage,
+        goal.id,
+        verifyOptions,
+      );
       return parseChecklistVerdict(raw, checklist);
     } catch (error) {
       console.error('[GoalEvaluator] Checklist check failed:', error.message);
@@ -182,14 +205,40 @@ class GoalEvaluator {
   /**
    * One evaluation call; returns the text.
    *
-   * Through ModelRouter as 'goal_eval' (high stake): the account default and
-   * fallbacks, then routed picks — a judgement is never handed to a cheaper
-   * model to save money. `provider`/`model` name who DID the work: the grader
-   * prefers a different provider so a model never grades its own output, and
-   * falls back to the same one only when the account has nothing else (it
-   * stays in the chain as a last resort, so grading works wherever it did).
+   * When `verifyOptions?.verifyWithTools` is true, runs a tool-equipped
+   * cross-family verifier (read-only file/search + guarded verification shell
+   * + optional browser) so grading inspects ground-truth workspace state and
+   * sprint-contract commands instead of trusting worker prose. Falls back to
+   * single-shot ModelRouter completion if tool verification is unavailable.
    */
-  static async _complete(prompt, system, userId, provider, model, accumulateUsage, goalId = null) {
+  static async _complete(prompt, system, userId, provider, model, accumulateUsage, goalId = null, verifyOptions = null) {
+    if (verifyOptions?.verifyWithTools === true && process.env.AGNT_TOOL_VERIFIER !== '0') {
+      try {
+        const verified = await runToolEquippedVerification({
+          prompt,
+          systemPrompt: system,
+          userId,
+          builderProvider: provider,
+          builderModel: model,
+          goalId,
+          workspaceRoot: verifyOptions.workspaceRoot || null,
+          sprintContract: verifyOptions.sprintContract || null,
+          includeBrowser: verifyOptions.includeBrowser === true,
+          maxToolRounds: verifyOptions.maxToolRounds,
+          signal: verifyOptions.signal || null,
+          accumulateUsage,
+        });
+        if (typeof verifyOptions.onEvidence === 'function') {
+          verifyOptions.onEvidence(verified.verificationEvidence);
+        }
+        if (verified?.text && verified.text.trim()) {
+          return verified.text;
+        }
+      } catch (toolVerifyErr) {
+        console.warn(`[GoalEvaluator] Tool-equipped verification unavailable, falling back to direct grading: ${toolVerifyErr.message}`);
+      }
+    }
+
     const { complete } = await import('../ai/ModelRouter.js');
     const { text } = await complete({
       userId,
@@ -207,18 +256,9 @@ class GoalEvaluator {
   }
 
   /**
-   * Evaluate a single task against its own description. The goal's success
-   * criteria are passed to the grader as context only; the goal-level
-   * acceptance checklist enforces them across all tasks.
-   * @param {Object} task - The task to evaluate
-   * @param {Object} successCriteria - The goal's success criteria (context)
-   * @param {string} userId - User ID for AI service
-   * @param {string} provider - AI provider to use
-   * @param {string} model - AI model to use
-   * @param {Function} accumulateUsage - Optional callback to accumulate token usage
-   * @returns {Promise<Object>} Task evaluation results
+   * Evaluate a single task against its own description.
    */
-  static async evaluateTask(task, successCriteria, userId, provider = null, model = null, accumulateUsage = null) {
+  static async evaluateTask(task, successCriteria, userId, provider = null, model = null, accumulateUsage = null, verifyOptions = null) {
     console.log(`[GoalEvaluator] Evaluating task: ${task.title}`);
 
     // Parse task output
@@ -236,7 +276,7 @@ class GoalEvaluator {
     }
 
     // Use AI to evaluate task output against criteria
-    const evaluation = await this.aiEvaluateTaskOutput(task, taskOutput, successCriteria, userId, provider, model, accumulateUsage);
+    const evaluation = await this.aiEvaluateTaskOutput(task, taskOutput, successCriteria, userId, provider, model, accumulateUsage, verifyOptions);
 
     const needsInput = parseNeedsInput(evaluation.needsInput);
     return {
@@ -245,23 +285,26 @@ class GoalEvaluator {
       score: evaluation.score,
       criteriaMet: evaluation.criteriaMet,
       feedback: evaluation.feedback,
+      ...(evaluation.verificationEvidence ? { verificationEvidence: evaluation.verificationEvidence } : {}),
       ...(needsInput ? { needsInput } : {}),
     };
   }
 
   /**
    * Use AI to evaluate task output against the task's own requirements
-   * @param {Object} task - The task being evaluated
-   * @param {Object} taskOutput - The task's output data
-   * @param {Object} successCriteria - Success criteria from goal (context only)
-   * @param {string} userId - User ID for AI service
-   * @param {string} provider - AI provider to use
-   * @param {string} model - AI model to use
-   * @param {Function} accumulateUsage - Optional callback to accumulate token usage
-   * @returns {Promise<Object>} AI evaluation results
    */
-  static async aiEvaluateTaskOutput(task, taskOutput, successCriteria, userId, provider = null, model = null, accumulateUsage = null) {
+  static async aiEvaluateTaskOutput(task, taskOutput, successCriteria, userId, provider = null, model = null, accumulateUsage = null, verifyOptions = null) {
     const prompt = taskReviewPrompt(task, taskOutput, successCriteria);
+    let verificationEvidence = null;
+    const effectiveVerify = verifyOptions
+      ? {
+        ...verifyOptions,
+        onEvidence: (ev) => {
+          verificationEvidence = ev;
+          verifyOptions.onEvidence?.(ev);
+        },
+      }
+      : null;
 
     try {
       const result = await this._complete(
@@ -272,6 +315,7 @@ class GoalEvaluator {
         model,
         accumulateUsage,
         task.goal_id || null,
+        effectiveVerify,
       );
 
       // Clean and parse response - remove thinking tags and markdown
@@ -291,7 +335,10 @@ class GoalEvaluator {
         throw new Error('Invalid evaluation structure');
       }
 
-      return evaluation;
+      return {
+        ...evaluation,
+        ...(verificationEvidence ? { verificationEvidence } : {}),
+      };
     } catch (error) {
       console.error('[GoalEvaluator] AI evaluation failed:', error);
 
