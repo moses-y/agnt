@@ -10,6 +10,7 @@ export const READ_ONLY_CAPABILITIES = Object.freeze([
   'get_trace',
   'web_search',
   'web_scrape',
+  'view_image',
   'analyze_image',
   'recall',
   'list_recent',

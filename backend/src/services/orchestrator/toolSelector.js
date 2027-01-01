@@ -215,6 +215,7 @@ export const TOOL_GROUPS = {
     'execute_goal_autonomous',
   ],
   media: [
+    'view_image',
     'analyze_image',
     'generate_image',
   ],

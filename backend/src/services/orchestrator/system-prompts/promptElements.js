@@ -161,6 +161,7 @@ export const DEFERRED_MODE_RESIDENT_TOOLS = Object.freeze([
   'web_scrape',
   // 'browser' clears the >= 100-call bar but is excluded on purpose: see the
   // note at the end of ORCHESTRATOR_RESIDENT_GROUPS. It is one discovery away.
+  'view_image',
   'analyze_image',
   'generate_image',
   // Platform the prompt depends on.
@@ -221,9 +222,9 @@ export const RESIDENT_GATED_ELEMENTS = [
   {
     id: 'critical_image_handling',
     label: 'Image upload handling',
-    tools: ['analyze_image'],
+    tools: ['view_image', 'analyze_image'],
     text: CRITICAL_IMAGE_HANDLING,
-    gate: (g) => g.has('analyze_image'),
+    gate: (g) => g.hasAny('view_image', 'analyze_image'),
   },
   {
     id: 'critical_image_generation',

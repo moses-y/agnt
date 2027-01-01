@@ -4,7 +4,7 @@ import { retainFailureReceipts } from '../security/runReceipts.js';
 import { createLlmClient } from './LlmService.js';
 import { createLlmAdapter } from './kernel/llmAdapters.js';
 import { stripProviderIncompatibleTools } from './kernel/providerToolCompat.js';
-import { captureComputerImages } from '../computerUse/observationImages.js';
+import { captureComputerImages, clearEphemeralModelImages } from '../computerUse/observationImages.js';
 import { mapOrderedComputerCalls } from '../computerUse/operationQueue.js';
 import { requirePort } from '../../utils/runtimePorts.js';
 
@@ -440,6 +440,7 @@ class LlmExecutionService {
 
     while (toolCalls && toolCalls.length > 0 && currentRound < maxToolRounds) {
       currentRound++;
+      clearEphemeralModelImages(executionContext, new Set(toolCalls.map((tc) => tc.id)));
 
       const toolPromises = mapOrderedComputerCalls(toolCalls, async (toolCall) => {
         const functionName = toolCall.function.name;
@@ -725,6 +726,7 @@ class LlmExecutionService {
 
     while (toolCalls && toolCalls.length > 0 && currentRound < maxToolRounds) {
       currentRound++;
+      clearEphemeralModelImages(executionContext, new Set(toolCalls.map((tc) => tc.id)));
 
       const toolPromises = mapOrderedComputerCalls(toolCalls, async (toolCall) => {
         const functionName = toolCall.function.name;

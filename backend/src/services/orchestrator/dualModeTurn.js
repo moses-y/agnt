@@ -47,6 +47,7 @@ export const DUAL_READ_ONLY_TOOLS = Object.freeze(new Set([
   'agnt_site_analytics',
   'ga4_api',
   'searchconsole_api',
+  'view_image',
   'analyze_image',
 ]));
 

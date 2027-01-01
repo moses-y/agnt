@@ -69,7 +69,7 @@ import { startRun, publish as publishToRun, endRun, normalizeClientMessageId } f
 import { resolveRuntimeOptions, createLineFramer, MINIMAL_STREAM_EVENTS } from '../runtimeOptions.js';
 import { createOpenToolCallLedger, wrapSendEventWithLedger } from '../openToolCalls.js';
 import { mapOrderedComputerCalls } from '../../computerUse/operationQueue.js';
-import { captureComputerImages } from '../../computerUse/observationImages.js';
+import { captureComputerImages, clearEphemeralModelImages } from '../../computerUse/observationImages.js';
 import { createEagerToolRuns } from '../eagerToolRuns.js';
 import { persistTurnTranscript } from '../persistTurnTranscript.js';
 import { isGlobalFrontendEvent } from '../globalFrontendEvents.js';
@@ -145,6 +145,7 @@ export async function runTurnToolLoop(turn) {
   };
 while (turn.toolCalls && turn.toolCalls.length > 0 && turn.currentRound < config.maxToolRounds && !streamAbortController.signal.aborted) {
       turn.currentRound++;
+      clearEphemeralModelImages(conversationContext, new Set(turn.toolCalls.map((tc) => tc.id)));
       console.log(`[Tool Loop] Round ${turn.currentRound}: Executing ${turn.toolCalls.length} tool(s)`);
 
       if (!asyncToolsGloballyDisabled) {

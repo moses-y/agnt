@@ -10,6 +10,8 @@ import { saveBase64Image, findImageFile, getImagesDir } from '../../ImageStorage
 import { resolveAccountAi, resolveAccountImageProvider } from '../../ai/accountAi.js';
 import { antigravitySubscriptionSignedIn } from '../../ai/antigravityAcp/antigravityImageTransport.js';
 import { isSubscriptionFirstProvider, chatGptSubscriptionSignedIn } from '../../images/subscriptionFirstImage.js';
+let _imageTelemetryPromise = null;
+const loadImageTelemetry = () => (_imageTelemetryPromise ||= import('../../images/imageTelemetry.js'));
 
 
 
@@ -205,7 +207,274 @@ export async function resolveAnalyzeImageSource({
   };
 }
 
+function normalizeViewImageSpecs({ image, images, imageIndex, crop }) {
+  if (!Array.isArray(images) || images.length === 0) {
+    return [{
+      source: image,
+      imageIndex,
+      label: image ? path.basename(String(image).split(/[?#]/)[0]) || 'Image 1' : 'Image 1',
+      crop,
+    }];
+  }
+  const specs = [];
+  for (let i = 0; i < Math.min(images.length, 4); i++) {
+    const entry = images[i];
+    if (typeof entry === 'string') {
+      specs.push({ source: entry, imageIndex: undefined, label: `Image ${i + 1}`, crop: i === 0 ? crop : null });
+    } else if (entry && typeof entry === 'object') {
+      specs.push({
+        source: entry.source ?? entry.image ?? entry.path,
+        imageIndex: entry.imageIndex,
+        label: entry.label || `Image ${i + 1}`,
+        crop: entry.crop || (i === 0 ? crop : null),
+      });
+    }
+  }
+  return specs;
+}
+
+async function resolveViewImageEntries(specs, { uploads, telemetry, regions }, imageTelemetry) {
+  const { prepareModelImage, computeImageTelemetry } = imageTelemetry;
+  const entries = [];
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i];
+    const resolved = await resolveAnalyzeImageSource({ image: spec.source, imageIndex: spec.imageIndex, uploads });
+    if (!resolved.ok) {
+      const { ok, ...failure } = resolved;
+      return { ok: false, errorPayload: { success: false, index: i, label: spec.label, ...failure } };
+    }
+    const match = resolved.imageData.match(/^data:image\/([^;]+);base64,(.+)$/);
+    if (!match) {
+      return {
+        ok: false,
+        errorPayload: { success: false, index: i, label: spec.label, error: 'Invalid image format. Expected data:image/[type];base64,[data].' },
+      };
+    }
+    const rawBuffer = Buffer.from(match[2], 'base64');
+    const prepared = await prepareModelImage(rawBuffer, { crop: spec.crop });
+    const analysisBuffer = spec.crop ? prepared.buffer : rawBuffer;
+    const metrics = telemetry !== false
+      ? await computeImageTelemetry(analysisBuffer, { regions: i === 0 ? regions : [] })
+      : null;
+    entries.push({ index: i, label: spec.label, source: resolved.source, analysisBuffer, prepared, metrics });
+  }
+  return { ok: true, entries };
+}
+
+async function buildViewImageOverlays(entries, { falseColor, diffMap, includePixels }, imageTelemetry) {
+  const { renderFalseColorMap, renderDiffHeatmap } = imageTelemetry;
+  const overlays = [];
+  const overlayImages = [];
+  if (falseColor === true && entries.length >= 1) {
+    const fc = await renderFalseColorMap(entries[0].analysisBuffer);
+    overlays.push({ type: 'false_color_el_zone', targetLabel: entries[0].label, width: fc.width, height: fc.height, legend: fc.legend });
+    if (includePixels !== false) {
+      overlayImages.push({
+        mimeType: fc.mimeType, data: fc.base64, width: fc.width, height: fc.height, kind: 'view_image',
+        overlay: 'false_color_el_zone', label: `${entries[0].label} (EL-Zone False Color)`, source: entries[0].source,
+      });
+    }
+  }
+  if (diffMap === true && entries.length >= 2) {
+    const dm = await renderDiffHeatmap(entries[0].analysisBuffer, entries[1].analysisBuffer);
+    overlays.push({
+      type: 'diff_heatmap', primaryLabel: entries[0].label, referenceLabel: entries[1].label,
+      width: dm.width, height: dm.height, maxDelta: dm.maxDelta, meanDelta: dm.meanDelta, legend: dm.legend,
+    });
+    if (includePixels !== false) {
+      overlayImages.push({
+        mimeType: dm.mimeType, data: dm.base64, width: dm.width, height: dm.height, kind: 'view_image',
+        overlay: 'diff_heatmap', label: `Diff Heatmap (${entries[0].label} vs ${entries[1].label})`,
+        source: `${entries[0].source} vs ${entries[1].source}`,
+      });
+    }
+  }
+  return { overlays, overlayImages };
+}
+
 export const mediaTools = {
+
+  view_image: {
+    schema: {
+      type: 'function',
+      function: {
+        name: 'view_image',
+        description:
+          'Directly inspect 1 to 4 images inside your own multimodal context alongside deterministic visual telemetry (Rec.709 exposure/percentiles, Ansel Adams zones, CIELAB warm/cool split, Laplacian sharpness/noise, 3x3 spatial grid, framing border alerts, named-region margins, and pairwise SSIM/PSNR/Wasserstein comparisons). Prefer view_image over analyze_image whenever you want to see pixels directly, compare before/after renders or a reference still side-by-side, zoom into a lossless 1:1 crop, or overlay an EL-Zone false-color exposure map or pixel-diff heatmap.',
+        parameters: {
+          type: 'object',
+          properties: {
+            image: {
+              type: 'string',
+              description:
+                'OPTIONAL shorthand for inspecting a single image: file path, {{IMAGE_REF:...}}, or data:image/...;base64,... URI. Omit both image and images to inspect an uploaded chat image.',
+            },
+            images: {
+              type: 'array',
+              maxItems: 4,
+              description:
+                'OPTIONAL list of 1-4 images to inspect side-by-side in one turn (e.g. [currentRender, previousRender, filmReference]). Each entry may be a string (path / {{IMAGE_REF:...}} / data URI) or an object { source?, imageIndex?, label?, crop?: { x, y, width, height } }.',
+              items: {
+                anyOf: [
+                  { type: 'string' },
+                  {
+                    type: 'object',
+                    properties: {
+                      source: { type: 'string', description: 'File path, {{IMAGE_REF:...}}, or base64 data URI.' },
+                      imageIndex: { type: 'number', description: 'Zero-based uploaded image index when omitting source.' },
+                      label: { type: 'string', description: 'Human-readable label (e.g. "Pass 19", "Before", "Film Reference").' },
+                      crop: {
+                        type: 'object',
+                        description: 'Optional lossless crop rectangle (normalized 0..1 fractions or integer pixels).',
+                        properties: {
+                          x: { type: 'number' },
+                          y: { type: 'number' },
+                          width: { type: 'number' },
+                          height: { type: 'number' },
+                        },
+                        required: ['x', 'y', 'width', 'height'],
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            imageIndex: {
+              type: 'number',
+              description: 'Zero-based uploaded image index when omitting image and images. Defaults to 0.',
+              default: 0,
+            },
+            crop: {
+              type: 'object',
+              description: 'Optional lossless crop applied to the primary image (normalized 0..1 fractions or integer pixels).',
+              properties: {
+                x: { type: 'number' },
+                y: { type: 'number' },
+                width: { type: 'number' },
+                height: { type: 'number' },
+              },
+              required: ['x', 'y', 'width', 'height'],
+            },
+            telemetry: {
+              type: 'boolean',
+              description: 'Compute deterministic photometry, color split, sharpness, 3x3 grid, framing borders, and pairwise comparison metrics. Default true.',
+              default: true,
+            },
+            regions: {
+              type: 'array',
+              maxItems: 12,
+              description: 'Optional named regions to measure exact pixel margins, edge contact, luminance, sharpness, and brightness delta vs frame.',
+              items: {
+                type: 'object',
+                properties: {
+                  name: { type: 'string' },
+                  x: { type: 'number' },
+                  y: { type: 'number' },
+                  width: { type: 'number' },
+                  height: { type: 'number' },
+                },
+                required: ['name', 'x', 'y', 'width', 'height'],
+              },
+            },
+            falseColor: {
+              type: 'boolean',
+              description: 'Attach a cinema EL-Zone / IRE false-color exposure map PNG of the primary image directly to your visual context. Default false.',
+              default: false,
+            },
+            diffMap: {
+              type: 'boolean',
+              description: 'When 2+ images are given, attach a perceptual pixel-diff heatmap PNG comparing image[0] against image[1]. Default false.',
+              default: false,
+            },
+            includePixels: {
+              type: 'boolean',
+              description: 'Attach native pixels directly into your multimodal context (set false for fast telemetry-only checks). Default true.',
+              default: true,
+            },
+          },
+          required: [],
+        },
+      },
+    },
+    execute: async (args = {}, _authToken, context) => {
+      const {
+        image,
+        images,
+        imageIndex,
+        crop = null,
+        telemetry = true,
+        regions = [],
+        falseColor = false,
+        diffMap = false,
+        includePixels = true,
+      } = args;
+      try {
+        const imageTelemetry = await loadImageTelemetry();
+        const specs = normalizeViewImageSpecs({ image, images, imageIndex, crop });
+        const resolved = await resolveViewImageEntries(specs, { uploads: context?.imageData, telemetry, regions }, imageTelemetry);
+        if (!resolved.ok) return JSON.stringify(resolved.errorPayload);
+        const resolvedEntries = resolved.entries;
+
+        const imageReports = resolvedEntries.map((item) => ({
+          index: item.index,
+          label: item.label,
+          source: item.source,
+          width: item.prepared.width,
+          height: item.prepared.height,
+          originalWidth: item.prepared.originalWidth,
+          originalHeight: item.prepared.originalHeight,
+          cropped: item.prepared.cropped,
+          ...(item.prepared.cropRect ? { cropRect: item.prepared.cropRect } : {}),
+          downscaled: item.prepared.downscaled,
+          ...(item.metrics ? { telemetry: item.metrics } : {}),
+        }));
+
+        const comparisons = [];
+        if (telemetry !== false && resolvedEntries.length >= 2) {
+          for (let i = 1; i < resolvedEntries.length; i++) {
+            const cmp = await imageTelemetry.compareImages(resolvedEntries[0].analysisBuffer, resolvedEntries[i].analysisBuffer);
+            comparisons.push({
+              primaryIndex: 0, primaryLabel: resolvedEntries[0].label,
+              referenceIndex: i, referenceLabel: resolvedEntries[i].label,
+              ...cmp,
+            });
+          }
+        }
+
+        const modelImages = includePixels === false ? [] : resolvedEntries.map((item) => ({
+          mimeType: item.prepared.mimeType,
+          data: item.prepared.base64,
+          width: item.prepared.width,
+          height: item.prepared.height,
+          kind: 'view_image',
+          index: item.index,
+          label: item.label,
+          source: item.source,
+          cropped: item.prepared.cropped,
+          downscaled: item.prepared.downscaled,
+        }));
+
+        const { overlays, overlayImages } = await buildViewImageOverlays(resolvedEntries, { falseColor, diffMap, includePixels }, imageTelemetry);
+        modelImages.push(...overlayImages);
+
+        return JSON.stringify({
+          success: true,
+          count: imageReports.length,
+          images: imageReports,
+          ...(comparisons.length === 1 ? { comparison: comparisons[0] } : {}),
+          ...(comparisons.length > 1 ? { comparison: comparisons[0], comparisons } : {}),
+          ...(overlays.length > 0 ? { overlays } : {}),
+          ...(includePixels !== false ? { modelImages } : { modelImageCount: 0 }),
+        });
+      } catch (error) {
+        console.error('Error in view_image tool:', error);
+        return JSON.stringify({
+          success: false,
+          error: `Image inspection failed: ${error.message}`,
+        });
+      }
+    },
+  },
 
   analyze_image: {
     schema: {
@@ -213,7 +482,7 @@ export const mediaTools = {
       function: {
         name: 'analyze_image',
         description:
-          'Analyze images using the user\'s currently selected vision-capable AI model. Supports detailed image analysis, object detection, text extraction (OCR), and answering questions about images. The provider and model are determined by the user\'s chat selection — DO NOT pass provider or model parameters; they will be ignored.',
+          'Delegate single-image text analysis to a separate vision call. For direct visual inspection in your own context, side-by-side comparison, 1:1 crops, or deterministic exposure/color/framing telemetry, prefer view_image. The provider and model are determined by the user\'s chat selection — DO NOT pass provider or model parameters; they will be ignored.',
         parameters: {
           type: 'object',
           properties: {            image: {
