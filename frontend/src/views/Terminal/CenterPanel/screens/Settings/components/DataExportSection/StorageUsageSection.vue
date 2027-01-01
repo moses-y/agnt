@@ -47,6 +47,64 @@
           <span class="field-label">Available space</span>
           <span class="stat-val">{{ formatBytes(volume.availableBytes) }}</span>
         </div>
+        <div v-if="traceArchive" class="stat-item">
+          <span class="field-label">Archived traces</span>
+          <span class="stat-val">
+            {{ traceArchive.archivedTotal.toLocaleString() }}
+            <template v-if="traceArchive.archiveBytes > 0"> ({{ formatBytes(traceArchive.archiveBytes) }})</template>
+          </span>
+        </div>
+      </div>
+
+      <div v-if="traceArchive" class="archive-box">
+        <div class="archive-head">
+          <div>
+            <strong>Cold Trace Archive</strong>
+            <p class="archive-sub">
+              Move completed traces older than {{ archiveDays }} days into <code>archive-traces.db</code>.
+              Archived runs stay searchable in recall and can be restored 1-to-1 anytime.
+            </p>
+          </div>
+          <label class="archive-select">
+            <span class="field-label">Age</span>
+            <select v-model.number="archiveDays" :disabled="archiving || restoring || loading" @change="loadStorage">
+              <option :value="30">30 days</option>
+              <option :value="60">60 days</option>
+              <option :value="90">90 days</option>
+              <option :value="180">180 days</option>
+            </select>
+          </label>
+        </div>
+        <div class="archive-actions">
+          <span class="archive-meta">
+            {{ traceArchive.eligibleTotal.toLocaleString() }} eligible row(s) older than {{ archiveDays }} days
+          </span>
+          <label class="archive-check">
+            <input v-model="compactAfterArchive" type="checkbox" :disabled="archiving || restoring" />
+            Compact DB after archiving
+          </label>
+          <div class="button-row">
+            <button
+              type="button"
+              class="btn btn-quiet"
+              :disabled="archiving || restoring || loading || traceArchive.eligibleTotal === 0"
+              @click="runArchiveTraces"
+            >
+              <i class="fas" :class="archiving ? 'fa-spinner fa-spin' : 'fa-archive'" aria-hidden="true"></i>
+              {{ archiving ? 'Archiving…' : 'Archive Old Traces' }}
+            </button>
+            <button
+              v-if="traceArchive.archivedTotal > 0"
+              type="button"
+              class="btn btn-quiet"
+              :disabled="archiving || restoring || loading"
+              @click="runRestoreTraces"
+            >
+              <i class="fas" :class="restoring ? 'fa-spinner fa-spin' : 'fa-undo'" aria-hidden="true"></i>
+              {{ restoring ? 'Restoring…' : 'Restore Archived Traces' }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="panel-footer">
@@ -95,8 +153,13 @@ export default {
     const loadError = ref('');
     const volume = ref(null);
     const database = ref(null);
+    const traceArchive = ref(null);
+    const archiveDays = ref(90);
+    const compactAfterArchive = ref(true);
     const cleaning = ref(false);
     const compacting = ref(false);
+    const archiving = ref(false);
+    const restoring = ref(false);
     const actionMessage = ref('');
     const actionError = ref(false);
 
@@ -104,11 +167,13 @@ export default {
       loading.value = true;
       loadError.value = '';
       try {
-        const res = await fetch(`${API_CONFIG.BASE_URL}/system/storage`, { headers: authHeaders() });
+        const qs = archiveDays.value !== 90 ? `?olderThanDays=${archiveDays.value}` : '';
+        const res = await fetch(`${API_CONFIG.BASE_URL}/system/storage${qs}`, { headers: authHeaders() });
         const body = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
         volume.value = body.volume || null;
         database.value = body.database || null;
+        traceArchive.value = body.traceArchive || null;
       } catch (err) {
         loadError.value = err.message || 'Unable to load storage stats';
       } finally {
@@ -160,8 +225,70 @@ export default {
       }
     };
 
+    const runArchiveTraces = async () => {
+      archiving.value = true;
+      actionMessage.value = '';
+      actionError.value = false;
+      try {
+        const res = await fetch(`${API_CONFIG.BASE_URL}/system/storage/archive-traces`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ olderThanDays: archiveDays.value, compact: compactAfterArchive.value }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.success === false) throw new Error(body.error || `HTTP ${res.status}`);
+        actionMessage.value = `Archiving traces older than ${archiveDays.value} days in the background (searchable while archived).`;
+      } catch (err) {
+        actionError.value = true;
+        actionMessage.value = err.message || 'Could not start trace archive';
+      } finally {
+        archiving.value = false;
+      }
+    };
+
+    const runRestoreTraces = async () => {
+      restoring.value = true;
+      actionMessage.value = '';
+      actionError.value = false;
+      try {
+        const res = await fetch(`${API_CONFIG.BASE_URL}/system/storage/restore-traces`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({}),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.success === false) throw new Error(body.error || `HTTP ${res.status}`);
+        actionMessage.value = 'Restoring archived traces back into the main database in the background.';
+      } catch (err) {
+        actionError.value = true;
+        actionMessage.value = err.message || 'Could not start trace restore';
+      } finally {
+        restoring.value = false;
+      }
+    };
+
     onMounted(loadStorage);
-    return { loading, loadError, volume, database, cleaning, compacting, actionMessage, actionError, loadStorage, runCleanup, runCompact, formatBytes };
+    return {
+      loading,
+      loadError,
+      volume,
+      database,
+      traceArchive,
+      archiveDays,
+      compactAfterArchive,
+      cleaning,
+      compacting,
+      archiving,
+      restoring,
+      actionMessage,
+      actionError,
+      loadStorage,
+      runCleanup,
+      runCompact,
+      runArchiveTraces,
+      runRestoreTraces,
+      formatBytes,
+    };
   },
 };
 </script>
@@ -181,4 +308,12 @@ export default {
 .stat-item { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 8px; background: var(--color-darker-0); border: 1px solid var(--terminal-border-color); }
 .stat-val { font-size: 14px; font-weight: 600; color: var(--color-text); }
 .notice.warn { color: var(--color-text); }
+.archive-box { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; margin-bottom: 16px; border-radius: 10px; background: var(--color-darker-0); border: 1px solid var(--terminal-border-color); }
+.archive-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.archive-sub { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); line-height: 1.45; }
+.archive-select { display: flex; align-items: center; gap: 8px; }
+.archive-select select { padding: 4px 8px; border-radius: 6px; color: var(--color-text); border: 1px solid var(--terminal-border-color); font-size: 12px; }
+.archive-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.archive-meta { font-size: 12px; color: var(--color-text-muted); }
+.archive-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-muted); cursor: pointer; }
 </style>

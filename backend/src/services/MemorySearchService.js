@@ -2,6 +2,11 @@ import db from '../models/database/index.js';
 import AgentExecutionModel from '../models/AgentExecutionModel.js';
 import { safeTruncate } from '../utils/safeTruncate.js';
 import { sanitizeFtsQuery } from '../utils/shared/ftsQuery.js';
+import {
+  getArchivedTrace,
+  listArchivedExecutions,
+  searchArchivedExecutions,
+} from './storage/ColdTraceArchive.js';
 
 /**
  * MemorySearchService — hybrid full-text search across AGNT's history
@@ -118,7 +123,7 @@ async function searchExecutions({ ftsQuery, since, until, userId, limit }) {
     WHERE ${where.join(' AND ')}
     ORDER BY score LIMIT ?`;
   const rows = await dbAll(sql, params);
-  return rows.map((r) => ({
+  const live = rows.map((r) => ({
     kind: 'execution',
     id: r.id,
     timestamp: r.start_time,
@@ -136,6 +141,14 @@ async function searchExecutions({ ftsQuery, since, until, userId, limit }) {
       end_time: r.end_time,
     },
   }));
+  const archived = db.filename
+    ? await searchArchivedExecutions({ dbPath: db.filename, ftsQuery, since, until, userId, limit })
+    : [];
+  if (!archived.length) return live;
+  const seen = new Set(live.map((r) => r.id));
+  const merged = [...live, ...archived.filter((r) => !seen.has(r.id))];
+  merged.sort((a, b) => (a.score ?? 0) - (b.score ?? 0));
+  return merged.slice(0, limit);
 }
 
 /**
@@ -374,7 +387,7 @@ async function recentExecutions({ since, until, userId, limit }) {
     WHERE ${where.join(' AND ')}
     ORDER BY start_time DESC LIMIT ?`;
   const rows = await dbAll(sql, params);
-  return rows.map((r) => ({
+  const live = rows.map((r) => ({
     kind: 'execution',
     id: r.id,
     timestamp: r.start_time,
@@ -391,6 +404,14 @@ async function recentExecutions({ since, until, userId, limit }) {
       end_time: r.end_time,
     },
   }));
+  const archived = db.filename
+    ? await listArchivedExecutions({ dbPath: db.filename, since, until, userId, limit })
+    : [];
+  if (!archived.length) return live;
+  const seen = new Set(live.map((r) => r.id));
+  const merged = [...live, ...archived.filter((r) => !seen.has(r.id))];
+  merged.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+  return merged.slice(0, limit);
 }
 
 async function recentOutputs({ since, until, userId, limit }) {
@@ -601,7 +622,10 @@ async function getTrace({ executionId, userId }) {
     `SELECT * FROM agent_executions WHERE id = ? AND user_id = ?`,
     [executionId, userId]
   );
-  if (!exec) return null;
+  if (!exec) {
+    if (!db.filename) return null;
+    return getArchivedTrace({ dbPath: db.filename, executionId, userId });
+  }
   const toolCalls = await AgentExecutionModel.listToolExecutions(executionId);
   // Parse JSON tool args/outputs lazily — leave as strings if parse fails.
   for (const tc of toolCalls) {
