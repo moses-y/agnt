@@ -242,6 +242,45 @@ export function buildFreshSession(conversation, { maxToolChars = 4_000, maxChars
   return { blocks, heldFrom };
 }
 
+const REFUSAL_ARTIFACT_RE =
+  /The model declined to respond to that turn|stopped by a safety classifier|model_refusal_fallback|model_refusal_no_fallback/i;
+
+function stripThinkingBlocks(message) {
+  if (!message || !Array.isArray(message.content)) return message;
+  const filtered = message.content.filter((block) => block && block.type !== 'thinking' && block.type !== 'redacted_thinking');
+  return { ...message, content: filtered };
+}
+
+/**
+ * Removes flagged refusal turns and thinking blocks from replay history while
+ * preserving earlier completed user/assistant/tool exchanges intact.
+ */
+export function exciseFlaggedHistory(conversation) {
+  if (!Array.isArray(conversation) || conversation.length === 0) return [];
+  const lastIdx = conversation.length - 1;
+  const keep = new Array(conversation.length).fill(true);
+
+  for (let i = 0; i < lastIdx; i++) {
+    const msg = conversation[i];
+    if (msg?.role !== 'assistant') continue;
+    const hasToolCalls = toolCallsOf(msg).length > 0;
+    const isFlagged = msg.stopReason === 'refusal' || REFUSAL_ARTIFACT_RE.test(textOf(msg.content));
+    if (isFlagged && !hasToolCalls) {
+      keep[i] = false;
+      if (i > 0 && conversation[i - 1]?.role === 'user' && toolResultsOf(conversation[i - 1]).length === 0) {
+        keep[i - 1] = false;
+      }
+    }
+  }
+
+  const result = [];
+  for (let i = 0; i < conversation.length; i++) {
+    if (!keep[i]) continue;
+    result.push(stripThinkingBlocks(conversation[i]));
+  }
+  return result;
+}
+
 /** The content of {@link buildFreshSession}, for callers that hold nothing. */
 export const freshSessionContent = (conversation, options) => buildFreshSession(conversation, options).blocks;
 

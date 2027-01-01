@@ -1,6 +1,7 @@
 import { getConnection } from '../../ai/connectionRuntime.js';
 import { spawn } from '../../security/toolProcess.js';
 import { validateWindowsCmdCommand } from './shellPreflight.js';
+import { sanitizeShellEnv } from '../../security/shellEnvGuard.js';
 import { runManagedProcess, resolveExecutionTimeoutMs } from './runSpawnedProcess.js';
 import fs from 'fs/promises';
 import path from 'path';
@@ -94,7 +95,7 @@ export const execTools = {
 
       // Restore user tool paths (Homebrew, ~/.local/bin, version managers) —
       // GUI-launched servers on macOS inherit a minimal PATH. No-op on Windows.
-      const env = augmentEnvPath({ ...process.env });
+      const env = sanitizeShellEnv(augmentEnvPath({ ...process.env }));
       if (authToken) {
         let token = authToken;
         if (token.toLowerCase().startsWith('bearer ')) {
@@ -287,7 +288,7 @@ export const execTools = {
       // Set NODE_PATH so spawned scripts can find workspace packages.
       // augmentEnvPath restores user tool paths (Homebrew, ~/.local/bin,
       // node version managers) that GUI-launched macOS processes lose.
-      const env = augmentEnvPath({ ...process.env });
+      const env = sanitizeShellEnv(augmentEnvPath({ ...process.env }));
       if (workspaceRoot) {
         const workspaceNodeModules = path.join(workspaceRoot, 'node_modules');
         env.NODE_PATH = env.NODE_PATH

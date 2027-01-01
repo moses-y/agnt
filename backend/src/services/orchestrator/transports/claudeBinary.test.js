@@ -469,6 +469,34 @@ describe('ClaudeBinaryAdapter', { timeout: 30_000 }, () => {
     }]);
   });
 
+  it('starts a clean session on the next turn after a model fallback and emits provider_recovered', async () => {
+    const convId = `auto-unstick-${Date.now()}`;
+    const chunks1 = [];
+    const step1 = await adapter({ model: 'claude-opus-5-6', conversationId: convId }).callStream(
+      [SYSTEM, { role: 'user', content: 'FALLBACK_EVENT' }],
+      [],
+      (chunk) => chunks1.push(chunk),
+      { conversationId: convId },
+    );
+    expect(step1.servedModel).toBe('claude-opus-4-8');
+    expect(chunks1.some((c) => c.type === 'model_fallback')).toBe(true);
+
+    const chunks2 = [];
+    const step2 = await adapter({ model: 'claude-opus-5-6', conversationId: convId }).callStream(
+      [
+        SYSTEM,
+        { role: 'user', content: 'FALLBACK_EVENT' },
+        step1.responseMessage,
+        { role: 'user', content: 'hello after fallback' },
+      ],
+      [],
+      (chunk) => chunks2.push(chunk),
+      { conversationId: convId },
+    );
+    expect(chunks2.some((c) => c.type === 'provider_recovered' && c.reason === 'auto_unstick')).toBe(true);
+    expect(text(step2)).toBeTruthy();
+  });
+
   it('is used when the app is installed, unless the direct connection is chosen', () => {
     const fakeInstall = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-path-'));
     fs.writeFileSync(path.join(fakeInstall, process.platform === 'win32' ? 'claude.exe' : 'claude'), '');

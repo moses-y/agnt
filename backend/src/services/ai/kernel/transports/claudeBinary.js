@@ -13,7 +13,7 @@ import { AnthropicAdapter } from './anthropicMessages.js';
 import PathManager from '../../../../utils/PathManager.js';
 import { resolveClaudeBinary } from '../../cliRuntime/claudeBinary.js';
 import { ClaudeSession, TOOL_PREFIX } from '../../cliRuntime/claudeSession.js';
-import { splitSystem, planSync, skeletonOf, buildFreshSession, heldAfterStep, turnContent } from '../../cliRuntime/historySync.js';
+import { splitSystem, planSync, skeletonOf, buildFreshSession, heldAfterStep, turnContent, exciseFlaggedHistory } from '../../cliRuntime/historySync.js';
 import { withSessionLock, takeSession, returnSession, rememberResumable, getResumable, clearResumable } from '../../cliRuntime/sessionPool.js';
 import {
   buildToolset as buildSharedToolset, agntToolCall, contextImages, providerError as sharedProviderError, fingerprintOf,
@@ -90,6 +90,7 @@ async function readStep(session, onChunk, signal) {
     if (!toModel || fallbackReportedTo === toModel) return;
     fallbackReportedTo = toModel;
     reportedModel = toModel;
+    session.degradedTo = toModel;
     const from = fromModel || requestedModel || 'claude';
     console.warn(`[claude-code] Model fallback detected: ${from} -> ${toModel} (${reason})`);
     onChunk?.({
@@ -132,10 +133,15 @@ async function readStep(session, onChunk, signal) {
       });
       continue;
     }
+    if (event.type === 'system' && event.subtype === 'model_refusal_no_fallback') {
+      session.refusalTriggered = true;
+      continue;
+    }
     if (event.type === 'assistant' && event.error) { errorKind = event.error; continue; }
     if (event.type === 'result') {
       if (event.is_error || (event.subtype && event.subtype !== 'success')) throw errorFromResult(event, errorKind);
       if (stopReason === 'refusal') {
+        session.refusalTriggered = true;
         const category = refusalDetails?.category || null;
         const explanation = refusalDetails?.explanation || null;
         console.warn(`[claude-code] Refusal stop_reason (model=${reportedModel || requestedModel || 'claude'}, category=${category || 'null'})`);
@@ -225,8 +231,37 @@ async function readStep(session, onChunk, signal) {
 const appTooOldFor = new Set();
 const TOO_OLD = /claude_code_version_too_old|does not support this model; version [\d.]+ or newer is required/i;
 
+/** Keys whose last completed step fell back or refused; next turn starts a clean process. */
+const degradedSessions = new Map();
+const MAX_DEGRADED_KEYS = 256;
+
+function markSessionDegraded(key, model) {
+  if (!key) return;
+  degradedSessions.set(key, model || 'fallback');
+  while (degradedSessions.size > MAX_DEGRADED_KEYS) {
+    const oldest = degradedSessions.keys().next().value;
+    if (oldest === undefined) break;
+    degradedSessions.delete(oldest);
+  }
+}
+
+function consumeRecoveredSession(key, storePath, targetModel, onChunk) {
+  const recoveredFrom = degradedSessions.get(key) || null;
+  if (!recoveredFrom) return null;
+  degradedSessions.delete(key);
+  if (storePath) clearResumable(key, storePath);
+  onChunk?.({
+    type: 'provider_recovered',
+    from: { provider: 'claude-code', model: recoveredFrom },
+    to: { provider: 'claude-code', model: targetModel },
+    reason: 'auto_unstick',
+  });
+  return recoveredFrom;
+}
+
 export const isAppTooOld = (error) => TOO_OLD.test(String(error?.message || ''));
 export const resetAppVersionMemory = () => appTooOldFor.clear();
+export const resetDegradedSessionMemory = () => degradedSessions.clear();
 
 export class ClaudeBinaryAdapter extends BaseAdapter {
   separateUserSteer = true;
@@ -343,6 +378,12 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
       if (storePath) clearResumable(key, storePath);
       return;
     }
+    if ((session.degradedTo || session.refusalTriggered) && !hasToolCalls) {
+      markSessionDegraded(key, session.degradedTo || session.model);
+      session.kill();
+      if (storePath) clearResumable(key, storePath);
+      return;
+    }
     this.persistResumableSession(key, storePath, session);
     if (conversationId || hasToolCalls) returnSession(key, session);
     else session.close();
@@ -372,7 +413,8 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
       // Start at the steered user message instead of reading that stale reply.
       // Also discard a session whose tool call HTTP request closed early so we
       // never drain stale events from a desynced process.
-      if (plan.steer || session?.desynced) plan = { mode: 'fresh' };
+      const recoveredFrom = consumeRecoveredSession(key, storePath, this.model, onChunk);
+      if (plan.steer || session?.desynced || session?.degradedTo || recoveredFrom) plan = { mode: 'fresh' };
       if (session && plan.mode === 'fresh') {
         session.kill();
         session = null;
@@ -402,7 +444,8 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         plan = { mode: 'fresh' };
       }
 
-      const stepInput = { conversation, toolset, context, onChunk };
+      const replayConversation = recoveredFrom ? exciseFlaggedHistory(conversation) : conversation;
+      const stepInput = { conversation: replayConversation, toolset, context, onChunk };
       let step;
       let stepMode = plan.mode;
       try {

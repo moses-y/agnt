@@ -334,6 +334,17 @@ export function estimateQualityPrior(candidate) {
  *    write by hand in a unit test behaves identically under both transforms,
  *    which is exactly why this survived the unit suite.
  */
+const RISK_PENALTY_WEIGHT = 4.0;
+
+function providerFamilyOf(candidate) {
+  const p = String(candidate?.provider || '').toLowerCase();
+  const m = String(candidate?.model || '').toLowerCase();
+  if (p.includes('anthropic') || p.includes('claude') || m.startsWith('claude')) return 'anthropic';
+  if (p.includes('openai') || p.includes('codex') || m.startsWith('gpt-') || m.startsWith('o1') || m.startsWith('o3') || m.startsWith('o4')) return 'openai';
+  if (p.includes('gemini') || p.includes('google') || p.includes('antigravity') || m.startsWith('gemini')) return 'google';
+  return p || 'other';
+}
+
 export function scoreCandidates(eligible, { intent = {}, lambda = 0.5, session = {}, preferred = {} } = {}) {
   const stakeWeight = Number.isFinite(intent.stakeWeight) ? intent.stakeWeight : 1.0;
   // Low-stake mechanical jobs (follow-up chips, titles) have a code validator
@@ -410,7 +421,13 @@ export function scoreCandidates(eligible, { intent = {}, lambda = 0.5, session =
       const incumbent = isIncumbent(p.candidate, session);
       const preferenceTerm = (isDefault ? defaultBonus : 0) + (incumbent ? continuityBonus : 0);
 
-      const score = qualityTerm - costTerm - latencyTerm + preferenceTerm;
+      const penalizedFamilies = Array.isArray(intent.classifierRisk?.penalizeFamilies)
+        ? intent.classifierRisk.penalizeFamilies
+        : [];
+      const riskPenalized = penalizedFamilies.includes(providerFamilyOf(p.candidate));
+      const riskTerm = riskPenalized ? RISK_PENALTY_WEIGHT : 0;
+
+      const score = qualityTerm - costTerm - latencyTerm + preferenceTerm - riskTerm;
 
       return {
         ...p.candidate,
@@ -422,7 +439,10 @@ export function scoreCandidates(eligible, { intent = {}, lambda = 0.5, session =
         qualityKnown: p.qualityKnown,
         isDefault,
         incumbent,
-        reason: explainChoice(p, { costNorm, switchNorm, lambda: effectiveLambda, intent, session, isDefault, incumbent }),
+        riskPenalized,
+        reason: riskPenalized
+          ? `pre-flight risk tier (${intent.classifierRisk?.category || 'red'})`
+          : explainChoice(p, { costNorm, switchNorm, lambda: effectiveLambda, intent, session, isDefault, incumbent }),
       };
     })
     .sort((a, b) => b.score - a.score);

@@ -1,5 +1,6 @@
 import { skillIdentity, isDefaultSkill } from '../../../utils/skillTrust.js';
 import { LESSON_SCHEMA, prepareMemoryWrite } from '../../../utils/memoryLesson.js';
+import { classifyNormativeContent } from '../../security/normativeGuard.js';
 import { withToolActor, currentToolActor, hostedToolBoundaryRequired } from '../../security/toolRunAuthority.js';
 import { randomUUID } from 'crypto';
 import path from 'path';
@@ -575,6 +576,20 @@ export const communicationTools = {
     } },
     execute: async (args, authToken, context) => {
       try {
+        const normative = classifyNormativeContent(args?.content, {
+          userStatement: args?.user_statement,
+          memoryType: args?.memory_type,
+          lesson: args?.lesson,
+        });
+        if (normative.requiresApproval) {
+          return JSON.stringify({
+            success: false,
+            quarantined: true,
+            requiresUserApproval: true,
+            matchedPatterns: normative.matchedPatterns,
+            error: 'Normative rule write requires explicit user statement or approval.',
+          });
+        }
         const write = prepareMemoryWrite(args, {
           userId: context?.userId, agentId: !context?.agentId || context.agentId === 'agent-chat' ? 'orchestrator' : context.agentId,
           executionId: context?.executionId, conversationId: context?.conversationId, userText: context?.latestUserMessage,

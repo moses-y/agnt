@@ -13,11 +13,20 @@ export function parseSprintContract(raw) {
   const deliverables = cleanList(raw.deliverables);
   const acceptanceChecks = cleanList(raw.acceptanceChecks || raw.checks || raw.checklist);
   const verificationCommands = cleanList(raw.verificationCommands || raw.gateCommands, 8);
+  const protectedPaths = cleanList(raw.protectedPaths, 24);
+  const allowRemovals = cleanList(raw.allowRemovals, 24);
   const referenceSlice = typeof raw.referenceSlice === 'string' && raw.referenceSlice.trim()
     ? raw.referenceSlice.trim()
     : (raw.referenceSlice && typeof raw.referenceSlice === 'object' ? raw.referenceSlice : null);
 
-  if (deliverables.length === 0 && acceptanceChecks.length === 0 && verificationCommands.length === 0 && !referenceSlice) {
+  if (
+    deliverables.length === 0 &&
+    acceptanceChecks.length === 0 &&
+    verificationCommands.length === 0 &&
+    protectedPaths.length === 0 &&
+    allowRemovals.length === 0 &&
+    !referenceSlice
+  ) {
     return null;
   }
 
@@ -26,6 +35,8 @@ export function parseSprintContract(raw) {
     deliverables,
     acceptanceChecks,
     verificationCommands,
+    ...(protectedPaths.length ? { protectedPaths } : {}),
+    ...(allowRemovals.length ? { allowRemovals } : {}),
     ...(referenceSlice ? { referenceSlice } : {}),
   };
 }
@@ -58,6 +69,15 @@ export function buildSprintContract({ goal = null, task = null, verificationComm
     ...(Array.isArray(goal?.world_state?.swarmConfig?.gateCommands) ? goal.world_state.swarmConfig.gateCommands : []),
   ], 8))];
 
+  const protectedPaths = [...new Set(cleanList([
+    ...(existing?.protectedPaths || []),
+    ...(task?.protectedPaths || []),
+  ], 24))];
+  const allowRemovals = [...new Set(cleanList([
+    ...(existing?.allowRemovals || []),
+    ...(task?.allowRemovals || []),
+  ], 24))];
+
   const refSlice = referenceSlice || existing?.referenceSlice || goal?.world_state?.referenceSlice || null;
 
   return {
@@ -66,6 +86,8 @@ export function buildSprintContract({ goal = null, task = null, verificationComm
     deliverables,
     acceptanceChecks,
     verificationCommands: commands,
+    ...(protectedPaths.length ? { protectedPaths } : {}),
+    ...(allowRemovals.length ? { allowRemovals } : {}),
     ...(refSlice ? { referenceSlice: refSlice } : {}),
   };
 }

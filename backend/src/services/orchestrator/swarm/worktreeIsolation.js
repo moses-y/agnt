@@ -5,6 +5,7 @@
 
 import { execFileSync, spawn } from '../../security/toolProcess.js';
 import fs from 'node:fs';
+import { inspectWorktreeConservation } from './diffConservation.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -344,7 +345,17 @@ function summarizeGateFailure(gate) {
 }
 
 async function reconcileSingleWorker(worker, opts) {
-  const { repoRoot, gateCommands, cleanupMerged, deleteMergedBranches, gateTimeoutMs, signal, runner } = opts;
+  const {
+    repoRoot,
+    gateCommands,
+    cleanupMerged,
+    deleteMergedBranches,
+    gateTimeoutMs,
+    signal,
+    runner,
+    enforceConservation = false,
+    contract = null,
+  } = opts;
   const id = worker.id || worker.label || worker.branch;
   const label = worker.label || id;
   const wtPath = worker.worktreePath;
@@ -360,6 +371,18 @@ async function reconcileSingleWorker(worker, opts) {
   if (!inspection.hasWork && !commitRes.committed) {
     if (cleanupMerged) removeWorkerWorktree(repoRoot, wtPath, { branch, force: true, deleteBranch: deleteMergedBranches });
     return { outcome: { id, branch, status: 'no_changes', changedFiles: [] } };
+  }
+
+  const activeContract = worker.contract || contract || null;
+  if (enforceConservation || activeContract) {
+    const conservation = inspectWorktreeConservation(wtPath, worker.baseCommit || null, activeContract);
+    if (!conservation.passed) {
+      const reason = conservation.violations.map((v) => v.detail).join('; ');
+      return {
+        outcome: { id, branch, worktreePath: wtPath, status: 'conservation_failed', changedFiles: inspection.changedFiles, conservation },
+        followUp: { type: 'conservation_failure', workerId: id, branch, worktreePath: wtPath, reason, violations: conservation.violations },
+      };
+    }
   }
 
   const gate = await runDeterministicGate(wtPath, { commands: gateCommands, timeoutMs: gateTimeoutMs, signal, runner });
@@ -409,6 +432,8 @@ export async function reconcileWorktrees({
   gateTimeoutMs = 120_000,
   signal = null,
   runner = null,
+  enforceConservation = false,
+  contract = null,
 } = {}) {
   if (!repoRoot || !fs.existsSync(repoRoot)) {
     throw new Error(`Invalid target repository path: ${repoRoot}`);
@@ -417,7 +442,17 @@ export async function reconcileWorktrees({
   const outcomes = [];
   const mergedBranches = [];
   const followUpCandidates = [];
-  const opts = { repoRoot, gateCommands, cleanupMerged, deleteMergedBranches, gateTimeoutMs, signal, runner };
+  const opts = {
+    repoRoot,
+    gateCommands,
+    cleanupMerged,
+    deleteMergedBranches,
+    gateTimeoutMs,
+    signal,
+    runner,
+    enforceConservation,
+    contract,
+  };
 
   for (const worker of workers) {
     const step = await reconcileSingleWorker(worker, opts);

@@ -10,6 +10,7 @@
  */
 
 import { classifyIntent } from '../../../utils/shared/routingIntent.js';
+import { scoreClassifierRisk } from './classifierRisk.js';
 import { buildDynamicChain, estimateCost } from './DynamicChain.js';
 import { collectCandidates, getSessionAffinity } from './routingCandidates.js';
 import { parseRoutingPolicy } from '../../../utils/shared/routingMode.js';
@@ -97,6 +98,13 @@ export async function buildRoutedChain({
       ? { ...intentInput, contextTokens: session.promptTokens }
       : intentInput;
     const intent = classifyIntent({ origin, ...sizedInput });
+    if (typeof intentInput.prompt === 'string' && intentInput.prompt.trim()) {
+      intent.classifierRisk = scoreClassifierRisk({
+        prompt: intentInput.prompt,
+        activeSkills: intentInput.activeSkills,
+        toolsEnabled: Boolean(intentInput.toolsEnabled),
+      });
+    }
 
     const candidates = await collectCandidates({ userId, authToken, authManager, intent });
 
@@ -138,6 +146,8 @@ export async function buildRoutedChain({
       predictedCostUsd: Number.isFinite(predicted) ? predicted : null,
       baselineCostUsd: Number.isFinite(baseline) ? baseline : null,
       candidatesConsidered: head.consideredCount ?? null,
+      classifierRiskTier: intent.classifierRisk?.tier || null,
+      recommendCleanWorker: Boolean(intent.classifierRisk?.recommendCleanWorker),
       shadow,
       chain: chain.map((t) => ({ provider: t.provider, model: t.model, reason: t.reason })),
     };
