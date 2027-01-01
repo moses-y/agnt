@@ -468,12 +468,14 @@ function onMouseMove(event) {
 function onWheel(event) {
   const point = pagePoint(event);
   if (!point) return;
+  // CDP Input.dispatchMouseEvent (mouseWheel) matches DOM WheelEvent sign:
+  // positive deltaY scrolls down, positive deltaX scrolls right.
   sendInput('Input.dispatchMouseEvent', {
     type: 'mouseWheel',
     x: point.x,
     y: point.y,
-    deltaX: -event.deltaX,
-    deltaY: -event.deltaY,
+    deltaX: event.deltaX,
+    deltaY: event.deltaY,
     modifiers: modifierBits(event),
   });
 }
