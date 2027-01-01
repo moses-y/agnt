@@ -302,92 +302,103 @@ turn.messages = sanitizeOrphanToolCalls(turn.messages);
       }
     }
 
-    // Conversation-log persistence now runs AFTER execution-status
-    // finalization, raced against a timeout so a stalled write (plus its FTS5
-    // re-index) can never wedge the tail of the run. A rejection handler is
-    // attached immediately, so a late failure can never surface as an
-    // unhandledRejection.
-    const LOG_WRITE_TIMEOUT_MS = 30000;
-    const logPromise = (!runtime.persist.conversationLog ? Promise.resolve(null) : isNewConversation
-      ? ConversationLogModel.create(logData)
-      : ConversationLogModel.update(logData).then((updateResult) => {
-          // A conversation whose original create failed/timed out would make
-          // every subsequent update a 0-row no-op — fall back to create so the
-          // conversation is never permanently unpersistable.
-          if (updateResult && updateResult.updated === false) {
-            console.warn(`Conversation log update matched 0 rows for ${conversationId} — falling back to create`);
-            return ConversationLogModel.create(logData);
-          }
-          return updateResult;
+    // A run superseded by a newer turn on the same conversation must still
+    // finalize its own execution record above, but must never overwrite the
+    // superseding run's conversation log, saved transcript, cache state, or
+    // activeRuns entry.
+    const wasSuperseded = Boolean(activeRun && activeRun.endStatus === 'superseded');
+
+    if (!wasSuperseded) {
+      // Conversation-log persistence now runs AFTER execution-status
+      // finalization, raced against a timeout so a stalled write (plus its FTS5
+      // re-index) can never wedge the tail of the run. A rejection handler is
+      // attached immediately, so a late failure can never surface as an
+      // unhandledRejection.
+      const LOG_WRITE_TIMEOUT_MS = 30000;
+      const logPromise = (!runtime.persist.conversationLog ? Promise.resolve(null) : isNewConversation
+        ? ConversationLogModel.create(logData)
+        : ConversationLogModel.update(logData).then((updateResult) => {
+            // A conversation whose original create failed/timed out would make
+            // every subsequent update a 0-row no-op — fall back to create so the
+            // conversation is never permanently unpersistable.
+            if (updateResult && updateResult.updated === false) {
+              console.warn(`Conversation log update matched 0 rows for ${conversationId} — falling back to create`);
+              return ConversationLogModel.create(logData);
+            }
+            return updateResult;
+          })
+      ).catch((logError) => {
+        console.error('Failed to write stream log to DB:', logError);
+        return null;
+      });
+      let logWriteTimer;
+      const logTimeout = new Promise((resolve) => {
+        logWriteTimer = setTimeout(() => resolve('__log_write_timeout__'), LOG_WRITE_TIMEOUT_MS);
+      });
+      const logRaceResult = await Promise.race([logPromise, logTimeout]);
+      clearTimeout(logWriteTimer);
+      if (logRaceResult === '__log_write_timeout__') {
+        console.warn(`Conversation-log write for ${conversationId} exceeded ${LOG_WRITE_TIMEOUT_MS}ms — run already finalized; leaving the write to land in the background.`);
+      }
+
+      // Mirror the finished turn into the conversation's SAVED row.
+      //
+      // Everything above persists the run for the system: conversation_logs for
+      // the model's own history, the execution record for the trace. None of it
+      // updates what the user sees in their conversation list — that row has
+      // exactly one writer, an HTTP endpoint a client must call. When the last
+      // client went away mid-answer, nothing ever called it again, so a complete
+      // answer on disk still showed as a truncated one on screen.
+      //
+      // `messages` is the sanitized provider history written to full_history on
+      // the line above, which is byte-for-byte what a reconnecting client
+      // receives from GET /orchestrator/conversations/:id — so this projects the
+      // same input through the same conversion the client would have applied.
+      //
+      // Fire-and-forget, and update-only: see persistTurnTranscript.js. The turn
+      // is already complete and already durable; mirroring it must never be able
+      // to delay or fail the response.
+      if (runtime.persist.transcript) persistTurnTranscript({ conversationId, userId, providerMessages: turn.messages })
+        .then((result) => {
+          if (result.written) console.log(`[TurnTranscript] Updated saved transcript for ${conversationId}`);
+          // The saved row now holds this turn's full exchange — the earliest
+          // point a conversation's subject is knowable. The titler decides for
+          // itself whether this conversation qualifies (first exchange, not
+          // user- or system-named) and never throws.
+          scheduleAutoTitle({ userId, conversationId, mode: 'initial' });
         })
-    ).catch((logError) => {
-      console.error('Failed to write stream log to DB:', logError);
-      return null;
-    });
-    let logWriteTimer;
-    const logTimeout = new Promise((resolve) => {
-      logWriteTimer = setTimeout(() => resolve('__log_write_timeout__'), LOG_WRITE_TIMEOUT_MS);
-    });
-    const logRaceResult = await Promise.race([logPromise, logTimeout]);
-    clearTimeout(logWriteTimer);
-    if (logRaceResult === '__log_write_timeout__') {
-      console.warn(`Conversation-log write for ${conversationId} exceeded ${LOG_WRITE_TIMEOUT_MS}ms — run already finalized; leaving the write to land in the background.`);
-    }
+        .catch((err) => {
+          console.warn('[TurnTranscript] Unexpected failure (turn unaffected):', err?.message || err);
+        });
 
-    // Mirror the finished turn into the conversation's SAVED row.
-    //
-    // Everything above persists the run for the system: conversation_logs for
-    // the model's own history, the execution record for the trace. None of it
-    // updates what the user sees in their conversation list — that row has
-    // exactly one writer, an HTTP endpoint a client must call. When the last
-    // client went away mid-answer, nothing ever called it again, so a complete
-    // answer on disk still showed as a truncated one on screen.
-    //
-    // `messages` is the sanitized provider history written to full_history on
-    // the line above, which is byte-for-byte what a reconnecting client
-    // receives from GET /orchestrator/conversations/:id — so this projects the
-    // same input through the same conversion the client would have applied.
-    //
-    // Fire-and-forget, and update-only: see persistTurnTranscript.js. The turn
-    // is already complete and already durable; mirroring it must never be able
-    // to delay or fail the response.
-    if (runtime.persist.transcript) persistTurnTranscript({ conversationId, userId, providerMessages: turn.messages })
-      .then((result) => {
-        if (result.written) console.log(`[TurnTranscript] Updated saved transcript for ${conversationId}`);
-        // The saved row now holds this turn's full exchange — the earliest
-        // point a conversation's subject is knowable. The titler decides for
-        // itself whether this conversation qualifies (first exchange, not
-        // user- or system-named) and never throws.
-        scheduleAutoTitle({ userId, conversationId, mode: 'initial' });
-      })
-      .catch((err) => {
-        console.warn('[TurnTranscript] Unexpected failure (turn unaffected):', err?.message || err);
-      });
+      // Store conversation context for autonomous messages
+      // This allows async tools to trigger AI responses later. A caller that
+      // keeps no conversation (runtime.persist.conversationState=false) gets no
+      // follow-ups, so there is nothing to hold in memory or mirror to disk.
+      if (runtime.persist.conversationState) {
+        conversationContext._cacheRoundState = cacheRounds.carryState();
+        trimPreservedContent(conversationContext.preservedContent);
+        conversationManager.store(conversationId, {
+          ...conversationContext,
+          provider: turn.normalizedProvider,
+          normalizedProvider: turn.normalizedProvider,
+          model: turn.model,
+          messages: turn.messages,
+          authToken,
+          agentExecutionId: turn.agentExecutionId, // Link autonomous messages to the execution
+          chatType, // Routes autonomous follow-up events to the right chat surface
+        });
 
-    // Store conversation context for autonomous messages
-    // This allows async tools to trigger AI responses later. A caller that
-    // keeps no conversation (runtime.persist.conversationState=false) gets no
-    // follow-ups, so there is nothing to hold in memory or mirror to disk.
-    if (runtime.persist.conversationState) {
-      conversationContext._cacheRoundState = cacheRounds.carryState();
-      trimPreservedContent(conversationContext.preservedContent);
-      conversationManager.store(conversationId, {
-        ...conversationContext,
-        messages: turn.messages,
-        authToken,
-        agentExecutionId: turn.agentExecutionId, // Link autonomous messages to the execution
-        chatType, // Routes autonomous follow-up events to the right chat surface
-      });
+        console.log(`[ConversationManager] Stored conversation ${conversationId} for autonomous messages`);
 
-      console.log(`[ConversationManager] Stored conversation ${conversationId} for autonomous messages`);
-
-      // Mirror the prefix-critical subset to disk so a restart does not cost a
-      // full cache write on this conversation's next turn. Fire-and-forget: it is
-      // an optimisation in front of an already-correct path, and skips itself
-      // entirely when nothing changed (the frozen sections settle on turn 1).
-      saveConversationState(conversationId, userId, conversationContext).catch((err) => {
-        console.error('[ConversationState] Persist failed (non-critical):', err.message);
-      });
+        // Mirror the prefix-critical subset to disk so a restart does not cost a
+        // full cache write on this conversation's next turn. Fire-and-forget: it is
+        // an optimisation in front of an already-correct path, and skips itself
+        // entirely when nothing changed (the frozen sections settle on turn 1).
+        saveConversationState(conversationId, userId, conversationContext).catch((err) => {
+          console.error('[ConversationState] Persist failed (non-critical):', err.message);
+        });
+      }
     }
 
     // Fire-and-forget: trigger insight extraction from chat execution. It is
@@ -410,12 +421,17 @@ turn.messages = sanitizeOrphanToolCalls(turn.messages);
     sendEvent('done', { message: 'Stream ended' });
 
     // Release the run AFTER 'done' is emitted, so reattached clients receive the
-    // terminator before their socket is closed.
-    endRun(conversationId, streamAbortController.signal.aborted ? 'cancelled' : 'completed');
+    // terminator before their socket is closed. Pass activeRun so a superseded
+    // turn never terminates the newer run that replaced it.
+    endRun(conversationId, streamAbortController.signal.aborted ? 'cancelled' : 'completed', activeRun);
 
     // Flush any async tool completions that arrived while this turn was active,
     // now that conversationManager holds this turn's final history and provider.
-    autonomousMessageService.onConversationTurnEnded(conversationId);
+    // Skip when explicitly cancelled or superseded so Stop / replacement turns
+    // do not immediately spawn a queued follow-up.
+    if (!streamAbortController.signal.aborted && !wasSuperseded) {
+      autonomousMessageService.onConversationTurnEnded(conversationId);
+    }
 
     // Detach before finishing: finish() closes the transport, and a close that
     // the turn itself caused must not mark a completed turn as cancelled.

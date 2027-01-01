@@ -6,7 +6,7 @@
  * attached, so a browser that was asleep holds a transcript without them. The
  * save path uses this to refuse a write that would erase them.
  */
-const REPORT_HEAD = /^\[System: (?:Sub-chat (?:finished|needs your input)|\d+ sub-chats finished)/;
+const REPORT_HEAD = /^\[System: (?:Sub-chat (?:finished|needs your input)|\d+ sub-chats finished|Async tool (?:completed|finished with errors|failed|progress update)|\d+ async tools finished|\d+ background updates|Goal (?:completed|did not pass))/;
 const LEADING_TURN_MARKER = /^\[(?:TEXT MESSAGE|VOICE) TURN\]\s*/;
 const KEY_CHARS = 300;
 

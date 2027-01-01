@@ -381,6 +381,7 @@ const toolExecutionDetails = [];
                     functionName,
                     progress: progressData,
                     executionId: execution.executionId,
+                    userId,
                   });
                 },
                 onComplete: async (result, execution) => {
@@ -391,6 +392,7 @@ const toolExecutionDetails = [];
                     result,
                     executionId: execution.executionId,
                     duration: execution.completedAt - execution.startedAt,
+                    userId,
                   });
                 },
                 onError: async (error, execution) => {
@@ -400,6 +402,7 @@ const toolExecutionDetails = [];
                     functionName,
                     error: error.message || String(error),
                     executionId: execution.executionId,
+                    userId,
                   });
                 },
               }

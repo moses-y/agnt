@@ -13,6 +13,14 @@ describe('every report the server writes is recognised', () => {
     ['finished with a problem', buildReport(failed('B'))],
     ['needs input', buildReport(asking('C'))],
     ['a batch', buildBatchReport([ok('A'), failed('B'), asking('C')])],
+    ['async tool completed', { role: 'user', content: '[System: Async tool completed]\n\nTool: execute_shell_command' }],
+    ['async tool errors', { role: 'user', content: '[System: Async tool finished with errors]\n\nTool: file_operations' }],
+    ['async tool failed', { role: 'user', content: '[System: Async tool failed]\n\nTool: codex_exec' }],
+    ['async tool progress', { role: 'user', content: '[System: Async tool progress update]\n\nTool: execute_shell_command' }],
+    ['batched async tools', { role: 'user', content: '[System: 2 async tools finished]\n\n--- 1 of 2 ---' }],
+    ['batched background updates', { role: 'user', content: '[System: 3 background updates]\n\n--- 1 of 3 ---' }],
+    ['goal completed', { role: 'user', content: '[System: Goal completed — synthesize results for user]\n\n✅ GOAL VALIDATED: "Ship"' }],
+    ['goal failed', { role: 'user', content: '[System: Goal did not pass — inform the user]\n\n⚠️ GOAL NEEDS ATTENTION: "Ship"' }],
   ])('%s', (_label, report) => {
     expect(report.role).toBe('user');
     expect(reportTurnKey(report.content)).not.toBeNull();

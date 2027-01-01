@@ -67,7 +67,17 @@ export const chatScopedMutations = {
      */
     SCOPED_SET_REATTACHING(state, { conversationId, value }) {
       const conv = state.conversations[conversationId];
-      if (conv) conv.isReattaching = value;
+      if (conv) {
+        conv.isReattaching = value;
+        // Reattach claims live SSE ownership, superseding any Socket.IO mirror
+        // indicator that arrived before the reattach handshake completed.
+        if (value && conv.isRemoteStreaming) {
+          conv.isRemoteStreaming = false;
+          if (state.activeConversationId === conversationId) {
+            state.isRemoteStreaming = false;
+          }
+        }
+      }
     },
 
     /** A run this conversation's stream just announced. Upserts by id. */
@@ -105,8 +115,12 @@ export const chatScopedMutations = {
       const conv = state.conversations[conversationId];
       if (conv) {
         conv.isStreaming = value;
+        // Local SSE ownership (or its completion) supersedes any earlier
+        // Socket.IO remote-streaming mirror flag on this conversation.
+        if (conv.isRemoteStreaming) conv.isRemoteStreaming = false;
         if (state.activeConversationId === conversationId) {
           state.isStreaming = value;
+          state.isRemoteStreaming = false;
         }
         // Same reasoning as the tool-call settlement below: once the stream
         // is over no `agent_execution_completed` can arrive, so a run still

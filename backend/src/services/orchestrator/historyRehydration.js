@@ -212,29 +212,65 @@ function createUserAligner(storedUserMessages) {
   };
 }
 
+/** Whether a plain assistant message holds native fields the client UI drops. */
+function hasNativeAssistantPayload(message) {
+  if (!message || message.role !== 'assistant') return false;
+  if (Array.isArray(message.content)) return true;
+  if (Array.isArray(message._responsesOutputItems) && message._responsesOutputItems.length > 0) return true;
+  return typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0;
+}
+
+/**
+ * Pairs plain (non-tool-call) client assistant replies with stored native
+ * copies IN ORDER, restoring native thinking blocks, _responsesOutputItems, or
+ * reasoning_content that a prior server-run turn (follow-up / sub-chat report)
+ * cached on the wire. Only matches when visible text is identical, so an
+ * in-place user edit is never overwritten.
+ */
+function createAssistantTextAligner(storedAssistants) {
+  let next = 0;
+  return (clientMessage) => {
+    if (clientMessage?.role !== 'assistant' || assistantToolCalls(clientMessage).length > 0) return null;
+    const text = assistantText(clientMessage);
+    if (!text) return null;
+    for (let k = next; k < storedAssistants.length; k += 1) {
+      const storedMsg = storedAssistants[k];
+      if (assistantText(storedMsg) !== text) continue;
+      next = k + 1;
+      if (!hasNativeAssistantPayload(storedMsg)) return null;
+      if (JSON.stringify(clientMessage) === JSON.stringify(storedMsg)) return null;
+      return structuredClone(storedMsg);
+    }
+    return null;
+  };
+}
+
 /**
  * Replace the client's projection of already-sent tool rounds with the
  * server's stored native spans.
  *
  * @param {Array<object>} clientMessages history as rebuilt by the client (no system message)
  * @param {Array<object>|null} storedMessages the server's transcript from the previous turn
- * @returns {{ messages: Array<object>, roundsRestored: number, userMessagesRestored: number }}
+ * @returns {{ messages: Array<object>, roundsRestored: number, userMessagesRestored: number, assistantMessagesRestored: number }}
  *   `messages` is a new array; inputs are not mutated and restored messages are deep copies.
  */
 export function rehydrateHistory(clientMessages, storedMessages) {
-  const unchanged = { messages: clientMessages, roundsRestored: 0, userMessagesRestored: 0 };
+  const unchanged = { messages: clientMessages, roundsRestored: 0, userMessagesRestored: 0, assistantMessagesRestored: 0 };
   if (!Array.isArray(clientMessages) || !Array.isArray(storedMessages) || storedMessages.length === 0) return unchanged;
 
   const stored = storedMessages.filter((message) => message && message.role !== 'system');
   const storedRounds = indexRounds(stored);
   const roundIndexByFirstId = new Map(storedRounds.map((round, k) => [round.calls[0].id, k]));
   const storedUsers = stored.filter((message) => message.role === 'user' && typeof message.content === 'string');
-  if (storedRounds.length === 0 && storedUsers.length === 0) return unchanged;
+  const storedPlainAssistants = stored.filter((message) => message.role === 'assistant' && assistantToolCalls(message).length === 0);
+  if (storedRounds.length === 0 && storedUsers.length === 0 && storedPlainAssistants.length === 0) return unchanged;
 
   const alignUser = createUserAligner(storedUsers);
+  const alignAssistant = createAssistantTextAligner(storedPlainAssistants);
   const out = [];
   let roundsRestored = 0;
   let userMessagesRestored = 0;
+  let assistantMessagesRestored = 0;
   for (let i = 0; i < clientMessages.length; i += 1) {
     const message = clientMessages[i];
     const calls = assistantToolCalls(message);
@@ -270,9 +306,15 @@ export function rehydrateHistory(clientMessages, storedMessages) {
       userMessagesRestored += 1;
       continue;
     }
+    const restoredAssistant = alignAssistant(message);
+    if (restoredAssistant !== null) {
+      out.push(restoredAssistant);
+      assistantMessagesRestored += 1;
+      continue;
+    }
     out.push(message);
   }
-  return { messages: out, roundsRestored, userMessagesRestored };
+  return { messages: out, roundsRestored, userMessagesRestored, assistantMessagesRestored };
 }
 
 /**

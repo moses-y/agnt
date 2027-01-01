@@ -381,9 +381,16 @@ export async function getSavedAgentToolSchemas(context, allSchemas) {
   // matching. In this mode assignedTools is not a ceiling; it is the agent's
   // always-on core kit.
   const latestUserMessage = context.latestUserMessage || '';
-  const { matchedGroups } = selectTools(allSchemas, latestUserMessage);
-  const forcedGroups = getForcedToolGroups(context);
   const previousGroups = context._loadedToolGroups || new Set();
+  // On a system follow-up into a warm conversation, do not expand tool groups
+  // from keywords inside tool output JSON — expanding mutates the tool array
+  // and breaks the cached prefix.
+  const freezeKeywordGroups = Boolean(
+    context._isSystemFollowup
+    && (previousGroups.size > 0 || (Array.isArray(context._toolOrder) && context._toolOrder.length > 0))
+  );
+  const { matchedGroups } = freezeKeywordGroups ? { matchedGroups: new Set() } : selectTools(allSchemas, latestUserMessage);
+  const forcedGroups = getForcedToolGroups(context);
   const allGroups = new Set([...previousGroups, ...matchedGroups, ...forcedGroups]);
 
   const groupToolNames = new Set();
@@ -555,9 +562,15 @@ export async function getUnifiedToolSchemas(context) {
   // Lean only for a conversation that started deferred with the lean profile;
   // see DEFERRED_MODE_RESIDENT_TOOLS for why the floor below does not apply.
   const leanSurface = deferredMode && context._residentProfile === 'lean';
-  const { matchedGroups } = deferredMode ? { matchedGroups: new Set() } : selectTools(allSchemas, latestUserMessage);
-  const forcedGroups = getForcedToolGroups(context);
   const previousGroups = context._loadedToolGroups || new Set();
+  const freezeKeywordGroups = Boolean(
+    context._isSystemFollowup
+    && (previousGroups.size > 0 || (Array.isArray(context._toolOrder) && context._toolOrder.length > 0))
+  );
+  const { matchedGroups } = (deferredMode || freezeKeywordGroups)
+    ? { matchedGroups: new Set() }
+    : selectTools(allSchemas, latestUserMessage);
+  const forcedGroups = getForcedToolGroups(context);
   // EVERY STATIC GROUP IS RESIDENT FROM TURN 1.
   //
   // Keyword gating made sense while the alternative was a 300-schema surface,
@@ -604,7 +617,7 @@ export async function getUnifiedToolSchemas(context) {
     const resident = choosePluginResidency({
       index: pluginIndex,
       schemasByName: new Map(namedSchemas.map((s) => [s.function.name, s])),
-      message: latestUserMessage,
+      message: freezeKeywordGroups ? '' : latestUserMessage,
       sticky: previousGroups,
       permitted: (name) => !ceiling || ceiling.has(name),
     });

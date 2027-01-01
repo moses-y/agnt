@@ -1,5 +1,9 @@
 <template>
+  <div v-if="systemFollowupInfo" class="message-wrapper system-followup" :data-message-id="message.id" ref="messageRef">
+    <SystemFollowupCard :info="systemFollowupInfo" />
+  </div>
   <div
+    v-else
     class="message-wrapper"
     :class="[message.role, { compact, editing: isEditing, steered: !!message.steered }]"
     :data-message-id="message.id"
@@ -493,7 +497,9 @@ import { closingText } from '@/services/assistantReplyEdit.js';
 import { messageActions, copyText, NO_BRANCH_ACTIONS } from '@/services/messageBranching.js';
 import { parseAgntNotice, stripAgntNotice } from '@/services/agntFlash.js';
 import { handoffsOf, handoffStatus } from '@/services/subChatLinks.js';
+import { systemFollowupOf } from '@/services/systemFollowupLinks.js';
 import SubChatCard from './SubChatCard.vue';
+import SystemFollowupCard from './SystemFollowupCard.vue';
 import { lazyComponent } from '@/utils/chunkRecovery.js';
 import { useStore } from 'vuex';
 import DOMPurify from 'dompurify';
@@ -685,6 +691,7 @@ export default {
     ProviderSetup,
     AgntFlashCard,
     SubChatCard,
+    SystemFollowupCard,
     Tooltip,
     GoalProgressWidget,
     ArtifactCards,
@@ -3080,6 +3087,8 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
     const firstWinClaim = computed(() => (props.message.role === 'assistant' ? firstWin.claimOn(props.message.id) : null));
     const dismissFirstWin = () => firstWin.dismiss();
 
+    const systemFollowupInfo = computed(() => systemFollowupOf(props.message));
+
     // Handoffs to sub-chats, with where each one is now (subChatLinks.js).
     const handoffCards = computed(() => {
       const handoffs = handoffsOf(props.message);
@@ -3407,6 +3416,7 @@ ${sourceCode.replace(/^\s*import\s+.*?from\s+['"][^'"]*['"];?\s*$/gm, '').replac
       handleAgntResume,
       firstWinClaim,
       dismissFirstWin,
+      systemFollowupInfo,
       handoffCards,
       hasImages,
       extractImages,

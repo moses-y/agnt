@@ -392,7 +392,9 @@ const { fileContext, imageData, savedFiles } = await processUploadedFiles(files,
       }
     }
 
-    // Prepare messages - filter out any corrupted messages first, then clone
+    // Prepare messages - filter out any corrupted messages first, then clone.
+    // Preserve native provider reasoning fields when present (e.g., server-loaded
+    // histories on follow-up turns) so cached prefixes stay byte-identical.
     turn.messages = messageInput
       .filter((msg) => msg && msg.role && msg.content !== undefined)
       .map((msg) => ({
@@ -401,6 +403,8 @@ const { fileContext, imageData, savedFiles } = await processUploadedFiles(files,
         name: msg.name,
         tool_calls: msg.tool_calls,
         tool_call_id: msg.tool_call_id,
+        ...(msg.reasoning_content !== undefined ? { reasoning_content: msg.reasoning_content } : {}),
+        ...(msg._responsesOutputItems !== undefined ? { _responsesOutputItems: msg._responsesOutputItems } : {}),
       }));
 
     // The client rebuilt this history from its UI, which drops thinking
@@ -415,9 +419,9 @@ const { fileContext, imageData, savedFiles } = await processUploadedFiles(files,
     if (!preparedHistory && canRehydrateFor(priorContext?._cacheRoundState, turn.normalizedProvider, turn.model)) {
       const storedTranscript = await storedTranscriptFor(priorContext, conversationId, userId);
       const rehydrated = rehydrateHistory(turn.messages, storedTranscript);
-      if (rehydrated.roundsRestored > 0 || rehydrated.userMessagesRestored > 0) {
+      if (rehydrated.roundsRestored > 0 || rehydrated.userMessagesRestored > 0 || rehydrated.assistantMessagesRestored > 0) {
         turn.messages = rehydrated.messages;
-        console.log(`[HistoryRehydration] ${conversationId}: restored ${rehydrated.roundsRestored} tool round(s), ${rehydrated.userMessagesRestored} user message(s) from the stored transcript`);
+        console.log(`[HistoryRehydration] ${conversationId}: restored ${rehydrated.roundsRestored} tool round(s), ${rehydrated.userMessagesRestored} user message(s), ${rehydrated.assistantMessagesRestored} assistant message(s) from the stored transcript`);
       }
     }
 

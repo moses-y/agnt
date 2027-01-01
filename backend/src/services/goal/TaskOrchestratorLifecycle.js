@@ -175,7 +175,7 @@ The goal you delegated has completed. Synthesize the results from all tasks into
 - Be conversational and helpful`,
     };
 
-    await autonomousMessageService.triggerAutonomousMessage(conversationId, systemMessage);
+    await autonomousMessageService.triggerAutonomousMessage(conversationId, systemMessage, { userId: goal?.user_id || null });
     console.log(`[TaskOrchestrator] Auto-merge results sent to conversation ${conversationId} for goal ${goalId}`);
   },
 
@@ -341,7 +341,7 @@ The goal you delegated did not fully pass. Let the user know:
 - Be helpful and constructive, not alarming`,
     };
 
-    await autonomousMessageService.triggerAutonomousMessage(conversationId, systemMessage);
+    await autonomousMessageService.triggerAutonomousMessage(conversationId, systemMessage, { userId: goal?.user_id || null });
     console.log(`[TaskOrchestrator] Goal failure notification sent to conversation ${conversationId} for goal ${goalId}`);
   },
 

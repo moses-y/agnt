@@ -9,6 +9,7 @@ import multer from 'multer';
 import universalChatHandler, { getAvailableTools } from '../services/OrchestratorService.js';
 import { handleCompaction } from '../services/orchestrator/compactionHandler.js';
 import { attachSubscriber, cancelRun, getRunStatus, listRunsForUser } from '../services/orchestrator/activeRuns.js';
+import autonomousMessageService from '../services/AutonomousMessageService.js';
 import ConversationLogModel from '../models/ConversationLogModel.js';
 import { replaceLastReplyText, replaceFinalResponse } from '../services/orchestrator/lastReplyEdit.js';
 import { parseCut, cutTranscript, finalResponseOf } from '../services/orchestrator/transcriptBranching.js';
@@ -153,7 +154,13 @@ router.post('/runs/:conversationId/cancel', authenticateToken, async (req, res, 
     const paused = await pauseConversationWork(req.params.conversationId, req.user?.id);
     const result = cancelRun(req.params.conversationId, req.user?.id);
     if (result === 'forbidden') return res.status(403).json({ success: false, result });
-    res.json({ success: paused || result === 'cancelled', result: paused ? 'cancelled' : result });
+    // Drop any queued/batching autonomous follow-ups for this conversation so
+    // an explicit Stop cannot be immediately overridden by a pending callback.
+    const clearedPending = autonomousMessageService.clearPending(req.params.conversationId, req.user?.id);
+    res.json({
+      success: paused || result === 'cancelled' || clearedPending > 0,
+      result: paused ? 'cancelled' : (result === 'not_found' && clearedPending > 0 ? 'cancelled' : result),
+    });
   } catch (error) { next(error); }
 });
 

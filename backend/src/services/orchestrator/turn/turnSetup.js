@@ -761,6 +761,18 @@ if (files.length > 0 && requestBody && typeof requestBody === 'object') {
     reasoningEnabled,
     reasoningValue,
     maxToolRounds: config.maxToolRounds,
+    // Preserve active /skill binding for follow-up turns so turnContextBlocks
+    // does not emit a spurious "[ACTIVE SKILL] None." deactivation mid-task.
+    ...(skillId || skillInstructions ? {
+      _turnSkill: {
+        ...(skillId ? { skillId } : {}),
+        ...(skillInstructions ? { skillInstructions } : {}),
+        ...(skillName ? { skillName } : {}),
+        ...(skillDescription ? { skillDescription } : {}),
+        ...(skillAllowedTools ? { skillAllowedTools } : {}),
+      },
+    } : {}),
+    _isSystemFollowup: requestBody?._isSystemFollowup === true,
     // Abort signal for cancelling LLM streams
     abortSignal: streamAbortController.signal,
     // Track activated skills for this session (Agent Skills standard - progressive disclosure)

@@ -6,6 +6,7 @@
 import express from 'express';
 import { authenticateToken } from './Middleware.js';
 import asyncToolQueue from '../services/AsyncToolQueue.js';
+import autonomousMessageService from '../services/AutonomousMessageService.js';
 
 const router = express.Router();
 
@@ -81,6 +82,7 @@ router.post('/cancel-all/:conversationId', authenticateToken, (req, res) => {
   try {
     const { conversationId } = req.params;
     const result = asyncToolQueue.cancelAllForConversation(conversationId);
+    autonomousMessageService.clearPending(conversationId, req.user?.id);
     res.json({ success: true, ...result });
   } catch (error) {
     console.error('[AsyncToolRoutes] Error cancelling all executions:', error);

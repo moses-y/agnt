@@ -66,16 +66,11 @@ describe('every LLM stream in a turn goes through one failover call site', () =>
   });
 });
 
-describe('AutonomousMessageService also fails over after round 0', () => {
-  it('does not gate runWithFallback on round === 0', () => {
-    expect(AUTO).not.toMatch(/if \(round === 0 && autoProviderChain\.length > 1\)/);
-    expect(AUTO).toMatch(/await runWithFallback\(/);
-  });
-
-  it('the forced final text response goes through runWithFallback', () => {
-    const cap = AUTO.indexOf('Tool follow-up reached cap');
-    expect(cap).toBeGreaterThan(-1);
-    expect(AUTO.slice(cap)).toMatch(/await runWithFallback\(/);
+describe('AutonomousMessageService inherits full-turn failover via executeChatSegment', () => {
+  it('routes follow-up turns through orchestrator.executeChatSegment with no shadow adapter.callStream loop', () => {
+    expect(AUTO).toContain("invokePort('orchestrator.executeChatSegment'");
+    expect(AUTO).not.toMatch(/adapter\.callStream\(/);
+    expect(AUTO).not.toMatch(/runWithFallback\(/);
   });
 });
 

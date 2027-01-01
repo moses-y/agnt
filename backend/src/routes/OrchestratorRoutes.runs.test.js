@@ -29,6 +29,8 @@ vi.mock('./Middleware.js', () => ({
 
 const { startRun, publish, endRun, _resetForTests } =
   await import('../services/orchestrator/activeRuns.js');
+const { default: autonomousMessageService } =
+  await import('../services/AutonomousMessageService.js');
 const orchestratorRoutes = (await import('./OrchestratorRoutes.js')).default;
 
 let server;
@@ -203,6 +205,17 @@ describe('status and cancel over HTTP', () => {
     expect(res.status).toBe(200);
     expect(res.json.success).toBe(true);
     expect(abortController.signal.aborted).toBe(true);
+  });
+
+  it('clears queued follow-ups on cancel even when no run is currently active', async () => {
+    autonomousMessageService.queueMessage('c-pending', { role: 'user', content: '[System: Async tool completed]' }, 'u1');
+    expect(autonomousMessageService.getStats().queuedByConversation['c-pending']).toBe(1);
+
+    const res = await req('POST', '/orchestrator/runs/c-pending/cancel', 'u1');
+
+    expect(res.status).toBe(200);
+    expect(res.json.success).toBe(true);
+    expect(autonomousMessageService.getStats().queuedByConversation['c-pending']).toBeUndefined();
   });
 
   it('refuses to cancel a run belonging to someone else', async () => {

@@ -381,9 +381,10 @@ export function cancelRun(conversationId, userId) {
 }
 
 /** Mark a run finished, flush subscribers, and schedule its buffer for release. */
-export function endRun(conversationId, status = 'completed') {
+export function endRun(conversationId, status = 'completed', expectedRun = null) {
   const run = runs.get(conversationId);
   if (!run || run.ended) return;
+  if (expectedRun && run !== expectedRun) return;
   finalizeRun(run, status);
 }
 

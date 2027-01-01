@@ -96,7 +96,7 @@ export const chatStreamActions = {
       // without a conversationId and was minted as a NEW conversation, and
       // every other signed-in client dutifully saved each one as a chat.
       const existingConv = state.conversations[convId];
-      if (existingConv && existingConv.isStreaming) {
+      if (existingConv && (existingConv.isStreaming || existingConv.isRemoteStreaming)) {
         console.warn('[Chat] This conversation is already streaming, ignoring new request');
         return convId;
       }
@@ -949,9 +949,11 @@ export const chatStreamActions = {
 
       if (conv) {
         commit('SCOPED_SET_STREAMING', { conversationId: convId, value: false });
+        commit('SCOPED_SET_REMOTE_STREAMING', { conversationId: convId, value: false });
       }
       // Always clear the global mirror so the UI stop button disappears
       state.isStreaming = false;
+      state.isRemoteStreaming = false;
 
       // Add a system message indicating the stream was stopped
       const stoppedCount = asyncToolsToStop.length;

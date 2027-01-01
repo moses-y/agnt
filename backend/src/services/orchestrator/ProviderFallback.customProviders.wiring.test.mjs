@@ -29,8 +29,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const FILES = {
   OrchestratorService: path.join(__dirname, '../OrchestratorService.js'),
-  AutonomousMessageService: path.join(__dirname, '../AutonomousMessageService.js'),
 };
+const AUTO_FILE = path.join(__dirname, '../AutonomousMessageService.js');
 
 /** Every `buildProviderChain({ ... })` call in a source file. Args are flat. */
 function chainCallSites(src) {
@@ -87,5 +87,15 @@ describe.each(Object.entries(FILES))('custom-provider failover is wired into %s'
     // Creating it after the chain is built would leave the call sites
     // referencing an undefined resolver.
     expect(createdAt).toBeLessThan(firstChain);
+  });
+});
+
+describe('AutonomousMessageService inherits custom-provider failover via executeChatSegment', () => {
+  const AUTO_SRC = fs.readFileSync(AUTO_FILE, 'utf8');
+
+  it('delegates follow-up turns to orchestrator.executeChatSegment without a shadow provider chain', () => {
+    expect(AUTO_SRC).toContain("invokePort('orchestrator.executeChatSegment'");
+    expect(AUTO_SRC).not.toMatch(/buildProviderChain\(/);
+    expect(AUTO_SRC).not.toMatch(/runWithFallback\(/);
   });
 });

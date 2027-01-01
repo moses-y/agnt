@@ -160,6 +160,35 @@ describe('rehydrateHistory — what it will and will not restore', () => {
     expect(messages[0].content).toBe('continue'); // the identical earlier message keeps its own bytes
     expect(messages[2].content).toBe(upload);
   });
+
+  it('restores plain assistant replies with native thinking blocks or _responsesOutputItems, while leaving edited replies alone', () => {
+    const nativeReply = {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: '', signature: 'SIG-PLAIN' },
+        { type: 'text', text: 'Render queued.' },
+      ],
+    };
+    const transcript = [SYSTEM, { role: 'user', content: 'go' }, nativeReply];
+    const clientHistory = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'Render queued.' },
+      { role: 'user', content: 'next' },
+    ];
+    const { messages, assistantMessagesRestored } = rehydrateHistory(clientHistory, transcript);
+    expect(assistantMessagesRestored).toBe(1);
+    expect(messages[1]).toEqual(nativeReply);
+
+    // An edited reply whose text no longer matches must NOT be overwritten
+    const edited = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: 'Edited reply.' },
+      { role: 'user', content: 'next' },
+    ];
+    const editedResult = rehydrateHistory(edited, transcript);
+    expect(editedResult.assistantMessagesRestored).toBe(0);
+    expect(editedResult.messages[1].content).toBe('Edited reply.');
+  });
 });
 
 // ── Voice / text-message turns ───────────────────────────────────────────────

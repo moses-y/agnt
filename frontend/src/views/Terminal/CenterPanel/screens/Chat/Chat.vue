@@ -1421,12 +1421,11 @@ export default {
         return;
       }
 
-      // Mid-turn steer: a turn is already streaming. Don't start a new POST
-      // (it'd race the in-flight one). Send the text via socket so the
-      // backend can drain it between tool rounds, OR — if the turn ends
-      // before another round happens — the auto-fire watcher below sends
-      // it as a fresh user turn.
-      if (store.state.chat.isStreaming && store.state.chat.currentConversationId) {
+      // Mid-turn steer: a turn is already streaming (locally or via remote/follow-up).
+      // Don't start a new POST (it'd race the in-flight one). Send the text via
+      // socket so the backend can drain it between tool rounds, OR — if the turn
+      // ends before another round happens — drainPendingSteer sends it next.
+      if ((store.state.chat.isStreaming || store.state.chat.isRemoteStreaming) && store.state.chat.currentConversationId) {
         const resp = await store.dispatch('chat/steerInFlight', { content: input });
         if (resp?.ok) {
           clearInput();
