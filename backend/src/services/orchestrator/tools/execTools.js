@@ -2,6 +2,7 @@ import { getConnection } from '../../ai/connectionRuntime.js';
 import { spawn } from '../../security/toolProcess.js';
 import { validateWindowsCmdCommand } from './shellPreflight.js';
 import { sanitizeShellEnv } from '../../security/shellEnvGuard.js';
+import { checkProtectedShellCommand } from '../../security/runtimeFileGuard.js';
 import { runManagedProcess, resolveExecutionTimeoutMs } from './runSpawnedProcess.js';
 import fs from 'fs/promises';
 import path from 'path';
@@ -41,6 +42,19 @@ async function resolveScopedWorkspaceRoot(context) {
 }
 
 async function checkReadOnlyVerifyShell(command, context) {
+  const runtimeGuard = checkProtectedShellCommand(command, {
+    enforceRuntimeFileLock: context?.enforceRuntimeFileLock === true,
+    allowLedgerWrite: context?.allowLedgerWrite === true,
+  });
+  if (!runtimeGuard.allowed) {
+    return JSON.stringify({
+      success: false,
+      runtime_guard_blocked: true,
+      category: runtimeGuard.category,
+      error: runtimeGuard.reason,
+      command,
+    });
+  }
   if (context?.readOnlyVerifyShell !== true) return null;
   const { checkVerifyCommand } = await import('../swarm/verifyCommandGuard.js');
   const guard = checkVerifyCommand(command);

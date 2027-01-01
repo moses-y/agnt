@@ -13,7 +13,7 @@ import { AnthropicAdapter } from './anthropicMessages.js';
 import PathManager from '../../../../utils/PathManager.js';
 import { resolveClaudeBinary } from '../../cliRuntime/claudeBinary.js';
 import { ClaudeSession, TOOL_PREFIX } from '../../cliRuntime/claudeSession.js';
-import { splitSystem, planSync, skeletonOf, buildFreshSession, heldAfterStep, turnContent, exciseFlaggedHistory } from '../../cliRuntime/historySync.js';
+import { splitSystem, planSync, skeletonOf, buildFreshSession, heldAfterStep, turnContent, exciseFlaggedHistory, messageTextFingerprint } from '../../cliRuntime/historySync.js';
 import { withSessionLock, takeSession, returnSession, rememberResumable, getResumable, clearResumable } from '../../cliRuntime/sessionPool.js';
 import {
   buildToolset as buildSharedToolset, agntToolCall, contextImages, providerError as sharedProviderError, fingerprintOf,
@@ -233,16 +233,45 @@ const TOO_OLD = /claude_code_version_too_old|does not support this model; versio
 
 /** Keys whose last completed step fell back or refused; next turn starts a clean process. */
 const degradedSessions = new Map();
+const excisedTurnsByKey = new Map();
 const MAX_DEGRADED_KEYS = 256;
 
-function markSessionDegraded(key, model) {
+function lastUserTurnFingerprint(conversation) {
+  if (!Array.isArray(conversation)) return null;
+  for (let i = conversation.length - 1; i >= 0; i--) {
+    const msg = conversation[i];
+    if (msg?.role !== 'user') continue;
+    const fp = messageTextFingerprint(msg);
+    if (fp) return fp;
+  }
+  return null;
+}
+
+function markSessionDegraded(key, model, conversation) {
   if (!key) return;
   degradedSessions.set(key, model || 'fallback');
+  const fp = lastUserTurnFingerprint(conversation);
+  if (fp) {
+    let set = excisedTurnsByKey.get(key);
+    if (!set) { set = new Set(); excisedTurnsByKey.set(key, set); }
+    set.add(fp);
+  }
   while (degradedSessions.size > MAX_DEGRADED_KEYS) {
     const oldest = degradedSessions.keys().next().value;
     if (oldest === undefined) break;
     degradedSessions.delete(oldest);
   }
+  while (excisedTurnsByKey.size > MAX_DEGRADED_KEYS) {
+    const oldest = excisedTurnsByKey.keys().next().value;
+    if (oldest === undefined) break;
+    excisedTurnsByKey.delete(oldest);
+  }
+}
+
+function applyExcisedHistory(key, conversation, forceExcise) {
+  const fps = excisedTurnsByKey.get(key) || null;
+  if (!forceExcise && !(fps && fps.size > 0)) return conversation;
+  return exciseFlaggedHistory(conversation, { excisedFingerprints: fps });
 }
 
 function consumeRecoveredSession(key, storePath, targetModel, onChunk) {
@@ -261,7 +290,10 @@ function consumeRecoveredSession(key, storePath, targetModel, onChunk) {
 
 export const isAppTooOld = (error) => TOO_OLD.test(String(error?.message || ''));
 export const resetAppVersionMemory = () => appTooOldFor.clear();
-export const resetDegradedSessionMemory = () => degradedSessions.clear();
+export const resetDegradedSessionMemory = () => {
+  degradedSessions.clear();
+  excisedTurnsByKey.clear();
+};
 
 export class ClaudeBinaryAdapter extends BaseAdapter {
   separateUserSteer = true;
@@ -372,14 +404,14 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
       : null);
   }
 
-  finishStepSession(key, storePath, session, { conversationId, hasToolCalls }) {
+  finishStepSession(key, storePath, session, { conversationId, hasToolCalls, conversation = null }) {
     if (session.desynced) {
       session.kill();
       if (storePath) clearResumable(key, storePath);
       return;
     }
     if ((session.degradedTo || session.refusalTriggered) && !hasToolCalls) {
-      markSessionDegraded(key, session.degradedTo || session.model);
+      markSessionDegraded(key, session.degradedTo || session.model, conversation);
       session.kill();
       if (storePath) clearResumable(key, storePath);
       return;
@@ -403,7 +435,9 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
 
     return withSessionLock(key, async () => {
       let session = takeSession(key);
-      let plan = session ? planSync(session.sync, conversation) : { mode: 'fresh' };
+      const recoveredFrom = consumeRecoveredSession(key, storePath, this.model, onChunk);
+      const effectiveConversation = applyExcisedHistory(key, conversation, Boolean(recoveredFrom));
+      let plan = session ? planSync(session.sync, effectiveConversation) : { mode: 'fresh' };
       // A tool AGNT loads mid-conversation does not restart the app: it is handed over
       // through use_tool, so the listed tools and the cached prefix stay as they were.
       const changed = session && (session.model !== this.model || session.token !== token || session.effort !== effort
@@ -413,7 +447,6 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
       // Start at the steered user message instead of reading that stale reply.
       // Also discard a session whose tool call HTTP request closed early so we
       // never drain stale events from a desynced process.
-      const recoveredFrom = consumeRecoveredSession(key, storePath, this.model, onChunk);
       if (plan.steer || session?.desynced || session?.degradedTo || recoveredFrom) plan = { mode: 'fresh' };
       if (session && plan.mode === 'fresh') {
         session.kill();
@@ -430,7 +463,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
 
       let resumedFromStore = false;
       if (!session) {
-        const restored = await this.tryResumePersistedSession({ key, storePath, conversation, system, token, effort, toolset, onChunk });
+        const restored = await this.tryResumePersistedSession({ key, storePath, conversation: effectiveConversation, system, token, effort, toolset, onChunk });
         if (restored) {
           session = restored.session;
           plan = restored.plan;
@@ -444,8 +477,7 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         plan = { mode: 'fresh' };
       }
 
-      const replayConversation = recoveredFrom ? exciseFlaggedHistory(conversation) : conversation;
-      const stepInput = { conversation: replayConversation, toolset, context, onChunk };
+      const stepInput = { conversation: effectiveConversation, toolset, context, onChunk };
       let step;
       let stepMode = plan.mode;
       try {
@@ -466,13 +498,13 @@ export class ClaudeBinaryAdapter extends BaseAdapter {
         }
       }
       session.sync = heldAfterStep({
-        conversation,
+        conversation: effectiveConversation,
         responseMessage: step.responseMessage,
         toolCalls: step.toolCalls,
         heldFrom: session.heldFrom || 0,
         previous: stepMode === 'fresh' ? null : session.sync,
       });
-      this.finishStepSession(key, storePath, session, { conversationId, hasToolCalls: step.toolCalls.length > 0 });
+      this.finishStepSession(key, storePath, session, { conversationId, hasToolCalls: step.toolCalls.length > 0, conversation: effectiveConversation });
       return step;
     });
   }

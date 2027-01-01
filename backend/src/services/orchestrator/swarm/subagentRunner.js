@@ -21,6 +21,7 @@ import {
   validateExplicitModelPin,
   modelFamilyOf,
 } from '../peerModelResolver.js';
+import { applyCleanRoomContext } from '../../ai/kernel/cleanRoomContext.js';
 
 export const MAX_SUBAGENT_DEPTH = 1;
 export const MAX_CONCURRENT_SUBAGENTS = 6;
@@ -280,6 +281,7 @@ async function executeSubagentTask({ record, preset, modelSelection, userId, aut
         _subagentRole: preset.name,
         _toolCeiling: allowedNames,
         readOnlyVerifyShell: preset.readOnlyVerifyShell === true,
+        enforceRuntimeFileLock: true,
         ...(effectiveWorkspaceRoot ? { workspaceRoot: effectiveWorkspaceRoot } : {}),
       },
     });
@@ -349,6 +351,7 @@ export async function spawnSubagent(options = {}, injectedDeps = null) {
     peerFamily = null, provider = null, model = null, acceptanceCriteria = null,
     includeBrowser = false, maxToolRounds = null, gateCommands = [],
     parentProvider = null, parentModel = null, abortSignal = null, depth = 0, allowNested = false,
+    activeSkills = [], cleanRoom = null,
   } = options;
 
   const scopeMap = getScopeMap(scopeKeyFor(userId, conversationId));
@@ -380,11 +383,19 @@ export async function spawnSubagent(options = {}, injectedDeps = null) {
   const allowedNames = allowedToolNamesForRole(preset.name, { includeBrowser });
   const allSchemas = await deps.getAvailableToolSchemas({ userId, asyncEnabled: false });
   const toolSchemas = allSchemas.filter((s) => allowedNames.has(s?.function?.name));
-  const systemPrompt = buildRoleSystemPrompt(preset.name, {
+  const rawSystemPrompt = buildRoleSystemPrompt(preset.name, {
     workspaceRoot: workspace.effectiveWorkspaceRoot,
     worktreeBranch: workspace.worktree?.branch || null,
     acceptanceCriteria,
   });
+  const cleanRoomState = applyCleanRoomContext({
+    systemPrompt: rawSystemPrompt,
+    activeSkills,
+    prompt,
+    toolsEnabled: toolSchemas.length > 0,
+    forceCleanRoom: cleanRoom === true,
+  });
+  const systemPrompt = cleanRoomState.systemPrompt;
 
   const controller = new AbortController();
   if (abortSignal) {

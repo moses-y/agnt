@@ -18,6 +18,7 @@ import { prepareWrite, dominantEol } from '../../utils/lineEndings.js';
 // The single implementation (utils/workspaceRoot.js says why). This file
 // used to carry its own copy, which never created the folder.
 import { getWorkspaceRoot, ensureWorkspaceRoot } from '../../utils/workspaceRoot.js';
+import { guardFileMutation } from '../security/runtimeFileGuard.js';
 
 /**
  * Hard ceiling on the text a single read returns.
@@ -409,6 +410,8 @@ async function executeCodeFunctionUnlocked(name, args, context = null) {
     case 'write_file': {
       const absPath = validatePath(args.path, WORKSPACE_ROOT);
       const content = args.content || '';
+      const blocked = guardFileMutation({ targetPath: absPath, content, context });
+      if (blocked) { result = blocked; break; }
 
       // Report an overwrite rather than performing it silently. write_file
       // replacing a file the caller had never looked at is a real way to lose
@@ -683,6 +686,8 @@ async function executeCodeFunctionUnlocked(name, args, context = null) {
       }
 
       // Splicing preserved the file's dominant ending, but a file that arrived
+      const editBlocked = guardFileMutation({ targetPath: absPath, content: updatedContent, context });
+      if (editBlocked) { result = editBlocked; break; }
       // ALREADY mixed stays mixed unless something repairs it — and a mixed file
       // is what breaks anchored multi-line patching. Heal on write.
       const prepared = await prepareWrite(absPath, updatedContent, { existing: currentContent });

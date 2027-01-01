@@ -245,6 +245,13 @@ export function buildFreshSession(conversation, { maxToolChars = 4_000, maxChars
 const REFUSAL_ARTIFACT_RE =
   /The model declined to respond to that turn|stopped by a safety classifier|model_refusal_fallback|model_refusal_no_fallback/i;
 
+/** Computes a stable content fingerprint for a conversation message. */
+export function messageTextFingerprint(message) {
+  const normalized = textOf(message?.content).trim();
+  if (!normalized) return null;
+  return createHash('sha256').update(normalized).digest('hex');
+}
+
 function stripThinkingBlocks(message) {
   if (!message || !Array.isArray(message.content)) return message;
   const filtered = message.content.filter((block) => block && block.type !== 'thinking' && block.type !== 'redacted_thinking');
@@ -252,16 +259,28 @@ function stripThinkingBlocks(message) {
 }
 
 /**
- * Removes flagged refusal turns and thinking blocks from replay history while
+ * Removes flagged refusal or fallback turns and thinking blocks from replay history while
  * preserving earlier completed user/assistant/tool exchanges intact.
  */
-export function exciseFlaggedHistory(conversation) {
+export function exciseFlaggedHistory(conversation, { excisedFingerprints = null } = {}) {
   if (!Array.isArray(conversation) || conversation.length === 0) return [];
   const lastIdx = conversation.length - 1;
   const keep = new Array(conversation.length).fill(true);
 
   for (let i = 0; i < lastIdx; i++) {
     const msg = conversation[i];
+    if (
+      excisedFingerprints?.size > 0 &&
+      msg?.role === 'user' &&
+      toolResultsOf(msg).length === 0 &&
+      excisedFingerprints.has(messageTextFingerprint(msg))
+    ) {
+      keep[i] = false;
+      if (i + 1 < lastIdx && conversation[i + 1]?.role === 'assistant' && toolCallsOf(conversation[i + 1]).length === 0) {
+        keep[i + 1] = false;
+      }
+      continue;
+    }
     if (msg?.role !== 'assistant') continue;
     const hasToolCalls = toolCallsOf(msg).length > 0;
     const isFlagged = msg.stopReason === 'refusal' || REFUSAL_ARTIFACT_RE.test(textOf(msg.content));

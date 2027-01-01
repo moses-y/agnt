@@ -5,6 +5,7 @@ import { spawn } from '../security/toolProcess.js';
 import { augmentEnvPath } from '../../utils/envPath.js';
 import { prepareWrite } from '../../utils/lineEndings.js';
 import { runManagedProcess, resolveExecutionTimeoutMs } from './tools/runSpawnedProcess.js';
+import { guardFileMutation } from '../security/runtimeFileGuard.js';
 export const executeLegacyFileOperation = async ({ operation, path: filePath, content, destination, encoding = 'utf8', args = [], timeoutMs, timeout }, authToken, context) => {
       console.log(`Tool call: executeFileOperations with operation: ${operation}, path: ${filePath}, args: ${args}`);
 
@@ -62,6 +63,10 @@ export const executeLegacyFileOperation = async ({ operation, path: filePath, co
                   path: filePath,
                   hint: 'When using the file_operations tool with operation "write", you must provide a "content" parameter with the text content you want to write to the file.',
                 });
+              }
+              {
+                const blocked = guardFileMutation({ targetPath: filePath, content: String(content), context });
+                if (blocked) return JSON.stringify({ ...blocked, operation });
               }
 
               // Create directory structure before writing file
@@ -132,10 +137,16 @@ export const executeLegacyFileOperation = async ({ operation, path: filePath, co
                   destination,
                 });
               }
+              {
+                const blocked = guardFileMutation({ targetPath: filePath, destination, context });
+                if (blocked) return JSON.stringify({ ...blocked, operation });
+              }
               await fs.rename(filePath, destination);
               result = { operation, path: filePath, destination, moved: true };
               break;
             case 'delete': {
+              const delBlocked = guardFileMutation({ targetPath: filePath, context });
+              if (delBlocked) return JSON.stringify({ ...delBlocked, operation });
               // Advertised in the schema but never implemented ("Unknown file operation: delete").
               const target = path.resolve(filePath);
               // Inside the hosted tool sandbox only the caller's own workspace is writable: the kernel bounds
