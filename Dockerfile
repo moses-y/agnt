@@ -283,6 +283,10 @@ ENV BIND_HOST=0.0.0.0
 # AGNT_TENANT_MEMBERS) names who may use it. Set here, not only in compose,
 # so a plain `docker run` is correct too. See backend/src/services/auth/authMode.js.
 ENV AGNT_AUTH_MODE=verify-remote
+
+# Run the container process as the non-root node user by default.
+USER node
+
 # Expose backend port
 EXPOSE 3333
 

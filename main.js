@@ -378,9 +378,38 @@ const localPort = () => Number(process.env.PORT || 3333);
  */
 const nativePath = (p) => (process.platform === 'win32' ? String(p).replace(/\//g, '\\') : String(p));
 
-/** Open an absolute path in whatever application the OS associates with it. */
+const EXECUTABLE_EXTENSIONS = new Set([
+  '.exe', '.bat', '.cmd', '.ps1', '.vbs', '.vbe', '.msi', '.msp',
+  '.scr', '.lnk', '.hta', '.com', '.pif', '.jse', '.wsf', '.wsh',
+  '.sh', '.command', '.app',
+]);
+
+function isExecutableFilePath(targetPath) {
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  return EXECUTABLE_EXTENSIONS.has(path.extname(targetPath.trim()).toLowerCase());
+}
+
+function isSafeExternalUrl(raw, { allowMailto = true } = {}) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return true;
+    if (allowMailto && parsed.protocol === 'mailto:') return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Open an absolute path in its associated OS application, revealing executables in folder instead. */
 async function openLocalPathInOS(absPath) {
   try {
+    if (isExecutableFilePath(absPath)) {
+      shell.showItemInFolder(nativePath(absPath));
+      return;
+    }
     const errorMessage = await shell.openPath(nativePath(absPath));
     if (errorMessage) console.error('[Electron] openPath failed:', absPath, errorMessage);
   } catch (err) {
@@ -1156,8 +1185,8 @@ ipcMain.on('open-download-page', () => {
 });
 
 ipcMain.on('open-external-url', (event, url) => {
-  if (url && typeof url === 'string' && url.startsWith('http')) {
-    shell.openExternal(url);
+  if (isSafeExternalUrl(url)) {
+    shell.openExternal(url.trim());
   } else {
     console.error('[Electron] Invalid URL passed to open-external-url:', url);
   }
@@ -1244,6 +1273,10 @@ ipcMain.on('shell:open-path', async (event, fullPath) => {
     return;
   }
   try {
+    if (isExecutableFilePath(fullPath)) {
+      shell.showItemInFolder(nativePath(fullPath));
+      return;
+    }
     const errorMessage = await shell.openPath(nativePath(fullPath));
     if (errorMessage) {
       console.error('[Electron] shell:open-path failed:', errorMessage);
@@ -1551,6 +1584,7 @@ function createWindow(opts = {}) {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       enableRemoteModule: false,
       preload: path.join(__dirname, 'preload.js'),
       // Enable media permissions for speech recognition
@@ -1694,7 +1728,10 @@ function createWindow(opts = {}) {
     const isPopup = features.includes('width=') && features.includes('height=');
 
     if (isPopup) {
-      console.log('Opening OAuth popup in Electron window');
+      if (!isSafeExternalUrl(url, { allowMailto: false })) {
+        return { action: 'deny' };
+      }
+      console.log('Opening popup in isolated Electron window');
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -1703,7 +1740,7 @@ function createWindow(opts = {}) {
           webPreferences: {
             contextIsolation: true,
             nodeIntegration: false,
-            preload: path.join(__dirname, 'preload.js'),
+            sandbox: true,
             webSecurity: true,
           },
           autoHideMenuBar: true,
@@ -1713,9 +1750,11 @@ function createWindow(opts = {}) {
       };
     }
 
-    // For regular links (not popups), open in external browser
-    console.log('Opening link in external browser:', url);
-    shell.openExternal(url);
+    // For regular links (not popups), open validated web/mailto URLs in external browser
+    if (isSafeExternalUrl(url)) {
+      console.log('Opening link in external browser:', url);
+      shell.openExternal(url.trim());
+    }
     return { action: 'deny' };
   });
 

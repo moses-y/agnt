@@ -323,51 +323,106 @@ class PluginInstaller {
    * Fixed to properly handle subdirectories within plugins
    * Handles Windows long paths with multiple fallback methods
    */
+  static isSafeArchiveEntryPath(entryPath) {
+    if (typeof entryPath !== 'string' || !entryPath) return false;
+    if (entryPath.includes('\0')) return false;
+    const normalized = entryPath.replace(/\\/g, '/');
+    if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return false;
+    const parts = normalized.split('/');
+    if (parts.some((seg) => seg === '..')) return false;
+    return true;
+  }
+
   async extractTarGz(tarPath, destPath) {
     console.log(`[PluginInstaller] Extracting: ${tarPath}`);
     console.log(`[PluginInstaller] Destination: ${destPath}`);
 
-    // Method 1: Try using the tar npm package
+    const blockedTypes = new Set(['SymbolicLink', 'Link', 'BlockDevice', 'CharacterDevice', 'FIFO']);
+    let unsafeArchiveError = null;
+
+    // Method 1: node-tar extraction with path and entry-type validation
     try {
       const { extract: tarExtract } = await import('tar');
 
       await tarExtract({
         file: tarPath,
         cwd: destPath,
-        strip: 1, // Remove the top-level directory (e.g., discord-plugin/)
-        preservePaths: true,
-        filter: () => true,
+        strip: 1,
+        preservePaths: false,
+        filter: (entryPath, entry) => {
+          if (!PluginInstaller.isSafeArchiveEntryPath(entryPath)) {
+            unsafeArchiveError = new Error(`Refused unsafe archive path: ${entryPath}`);
+            return false;
+          }
+          const kind = entry && entry.type;
+          if (kind && blockedTypes.has(kind)) {
+            unsafeArchiveError = new Error(`Refused unsupported archive entry type (${kind}): ${entryPath}`);
+            return false;
+          }
+          return true;
+        },
         onwarn: (code, message) => {
           console.warn(`[PluginInstaller] Tar warning (${code}): ${message}`);
         },
       });
 
-      // Verify extraction worked by checking for manifest
+      if (unsafeArchiveError) throw unsafeArchiveError;
+
       const manifestPath = path.join(destPath, 'manifest.json');
       const manifestExists = await fs.access(manifestPath).then(() => true).catch(() => false);
       if (manifestExists) {
         console.log(`[PluginInstaller] Extraction successful (tar package)`);
         return;
-      } else {
-        console.warn(`[PluginInstaller] Tar extraction completed but manifest not found, trying fallback...`);
       }
+      console.warn(`[PluginInstaller] Tar extraction completed but manifest not found, trying fallback...`);
     } catch (tarError) {
+      if (unsafeArchiveError) throw unsafeArchiveError;
       console.error(`[PluginInstaller] Tar package extraction failed:`, tarError.message);
     }
 
-    // Method 2: Fallback to system tar command (works better on Windows with long paths)
+    // Method 2: system tar via execFileSync (no shell interpolation) after pre-listing entries
     try {
-      const { execSync } = await import('child_process');
+      const { execFileSync } = await import('child_process');
       console.log(`[PluginInstaller] Trying system tar command...`);
+      const extraArgs = process.platform === 'win32' ? ['--force-local'] : [];
 
-      // On Windows, use tar with --force-local to handle Windows paths
-      const tarCmd = process.platform === 'win32'
-        ? `tar -xzf "${tarPath}" -C "${destPath}" --strip-components=1 --force-local`
-        : `tar -xzf "${tarPath}" -C "${destPath}" --strip-components=1`;
+      const listOut = execFileSync('tar', ['-tzf', tarPath, ...extraArgs], {
+        stdio: 'pipe',
+        windowsHide: true,
+        shell: false,
+        encoding: 'utf8',
+      });
+      for (const rawLine of listOut.split(/\r?\n/)) {
+        const entry = rawLine.trim();
+        if (!entry) continue;
+        if (!PluginInstaller.isSafeArchiveEntryPath(entry)) {
+          unsafeArchiveError = new Error(`Refused unsafe archive path: ${entry}`);
+          throw unsafeArchiveError;
+        }
+      }
 
-      execSync(tarCmd, { stdio: 'pipe', windowsHide: true });
+      const verboseOut = execFileSync('tar', ['-tvzf', tarPath, ...extraArgs], {
+        stdio: 'pipe',
+        windowsHide: true,
+        shell: false,
+        encoding: 'utf8',
+      });
+      for (const rawLine of verboseOut.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const typeChar = line[0];
+        if (typeChar === 'l' || typeChar === 'h' || typeChar === 'b' || typeChar === 'c' || typeChar === 'p') {
+          unsafeArchiveError = new Error(`Refused unsupported archive entry type (${typeChar})`);
+          throw unsafeArchiveError;
+        }
+      }
 
-      // Verify extraction
+      execFileSync('tar', ['-xzf', tarPath, '-C', destPath, '--strip-components=1', ...extraArgs], {
+        stdio: 'pipe',
+        windowsHide: true,
+        shell: false,
+      });
+
       const manifestPath = path.join(destPath, 'manifest.json');
       const manifestExists = await fs.access(manifestPath).then(() => true).catch(() => false);
       if (manifestExists) {
@@ -375,56 +430,8 @@ class PluginInstaller {
         return;
       }
     } catch (sysError) {
+      if (unsafeArchiveError) throw unsafeArchiveError;
       console.error(`[PluginInstaller] System tar extraction failed:`, sysError.message);
-    }
-
-    // Method 3: Fallback to PowerShell on Windows
-    if (process.platform === 'win32') {
-      try {
-        const { execSync } = await import('child_process');
-        console.log(`[PluginInstaller] Trying PowerShell extraction...`);
-
-        // First decompress .gz, then extract .tar
-        const tempTarPath = tarPath.replace(/\.(agnt|tar\.gz|tgz)$/, '.tar');
-
-        // Use PowerShell to decompress and extract
-        const psScript = `
-          $ErrorActionPreference = 'Stop'
-          $gzPath = '${tarPath.replace(/\\/g, '\\\\')}'
-          $destPath = '${destPath.replace(/\\/g, '\\\\')}'
-
-          # Read gzip file and decompress
-          $gzStream = [System.IO.File]::OpenRead($gzPath)
-          $decompStream = New-Object System.IO.Compression.GZipStream($gzStream, [System.IO.Compression.CompressionMode]::Decompress)
-
-          # Create temp tar file
-          $tarPath = [System.IO.Path]::GetTempFileName() + '.tar'
-          $tarStream = [System.IO.File]::Create($tarPath)
-          $decompStream.CopyTo($tarStream)
-          $tarStream.Close()
-          $decompStream.Close()
-          $gzStream.Close()
-
-          # Extract tar using tar command
-          tar -xf $tarPath -C $destPath --strip-components=1
-          Remove-Item $tarPath -Force
-        `;
-
-        execSync(`powershell -NoProfile -Command "${psScript.replace(/"/g, '\\"')}"`, {
-          stdio: 'pipe',
-          windowsHide: true,
-        });
-
-        // Verify extraction
-        const manifestPath = path.join(destPath, 'manifest.json');
-        const manifestExists = await fs.access(manifestPath).then(() => true).catch(() => false);
-        if (manifestExists) {
-          console.log(`[PluginInstaller] Extraction successful (PowerShell)`);
-          return;
-        }
-      } catch (psError) {
-        console.error(`[PluginInstaller] PowerShell extraction failed:`, psError.message);
-      }
     }
 
     throw new Error('All extraction methods failed. Please check if tar is installed and the plugin package is valid.');

@@ -7,6 +7,7 @@
 
 <script>
 import { computed } from 'vue';
+import DOMPurify from 'dompurify';
 
 export default {
   name: 'MarkdownNoteTemplate',
@@ -19,8 +20,7 @@ export default {
 
     const renderedContent = computed(() => {
       const content = props.config.content || props.config.text || 'No content';
-      // Basic markdown rendering
-      return content
+      const html = content
         .replace(/^### (.+)$/gm, '<h3>$1</h3>')
         .replace(/^## (.+)$/gm, '<h2>$1</h2>')
         .replace(/^# (.+)$/gm, '<h1>$1</h1>')
@@ -30,6 +30,7 @@ export default {
         .replace(/^- (.+)$/gm, '<li>$1</li>')
         .replace(/\n\n/g, '<br/><br/>')
         .replace(/\n/g, '<br/>');
+      return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
     });
 
     return { noteTitle, renderedContent };

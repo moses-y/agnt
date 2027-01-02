@@ -55,6 +55,7 @@
 
 <script>
 import { ref, computed, watch, onMounted, onBeforeUnmount, markRaw, nextTick } from 'vue';
+import DOMPurify from 'dompurify';
 import { themeVariables } from '@/utils/themeVariables.js';
 import { useStore } from 'vuex';
 import MetricCardTemplate from './templates/MetricCardTemplate.vue';
@@ -187,8 +188,7 @@ export default {
     // ── Markdown rendering (basic) ──
     const renderedMarkdown = computed(() => {
       const md = sourceCode.value || '';
-      // Very basic markdown → HTML conversion
-      return md
+      const html = md
         .replace(/^### (.+)$/gm, '<h3>$1</h3>')
         .replace(/^## (.+)$/gm, '<h2>$1</h2>')
         .replace(/^# (.+)$/gm, '<h1>$1</h1>')
@@ -199,6 +199,7 @@ export default {
         .replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>')
         .replace(/\n\n/g, '<br/><br/>')
         .replace(/\n/g, '<br/>');
+      return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
     });
 
     // ── Template rendering ──

@@ -43,6 +43,10 @@ if [ "$(id -u)" = "0" ]; then
     # Switch to node user and execute the command
     exec su-exec node "$@"
 else
-    # Already running as non-root, just execute
+    # Already running as non-root: ensure expected writable subdirectories exist.
+    if ! mkdir -p /app/data/_logs /app/data/plugins/installed /app/data/plugins/.temp /app/data/Data 2>/dev/null; then
+        echo "ERROR: /app/data is not writable by UID $(id -u). Fix host mount ownership (e.g. chown -R 1000:1000 ./data) or start once with --user 0." >&2
+        exit 1
+    fi
     exec "$@"
 fi

@@ -953,3 +953,35 @@ describe('electron-builder packaging', () => {
     expect(files).toEqual(expect.arrayContaining(['electron/**/*']));
   });
 });
+
+describe('main.js — window isolation and external navigation contracts', () => {
+  it('enables renderer sandbox on main BrowserWindow', () => {
+    const winOpts = blockAfter(code, 'new BrowserWindow(');
+    const prefs = blockAfter(winOpts, 'webPreferences:');
+    expect(prefs).toMatch(/contextIsolation:\s*true/);
+    expect(prefs).toMatch(/nodeIntegration:\s*false/);
+    expect(prefs).toMatch(/sandbox:\s*true/);
+  });
+
+  it('creates isolated popups without attaching preload.js and validates popup URLs', () => {
+    const handler = blockAfter(code, 'mainWindow.webContents.setWindowOpenHandler', { afterArrow: true });
+    const popupBranch = blockAfter(handler, 'if (isPopup)');
+    expect(popupBranch).toMatch(/isSafeExternalUrl\(url,\s*\{\s*allowMailto:\s*false\s*\}\)/);
+    expect(popupBranch).toMatch(/sandbox:\s*true/);
+    expect(popupBranch).not.toMatch(/preload\s*:/);
+  });
+
+  it('validates external URLs before calling shell.openExternal', () => {
+    expect(code).not.toMatch(/url\.startsWith\(['"]http['"]\)/);
+    const ipcHandler = blockAfter(code, "ipcMain.on('open-external-url'", { afterArrow: true });
+    expect(ipcHandler).toMatch(/isSafeExternalUrl\(url\)/);
+    const winHandler = blockAfter(code, 'mainWindow.webContents.setWindowOpenHandler', { afterArrow: true });
+    expect(winHandler).toMatch(/if\s*\(isSafeExternalUrl\(url\)\)/);
+  });
+
+  it('reveals executable files in folder instead of launching them via shell.openPath', () => {
+    const fnBody = blockAfter(code, 'async function openLocalPathInOS', { afterParams: true });
+    expect(fnBody).toMatch(/isExecutableFilePath\(/);
+    expect(fnBody).toMatch(/shell\.showItemInFolder\(/);
+  });
+});
