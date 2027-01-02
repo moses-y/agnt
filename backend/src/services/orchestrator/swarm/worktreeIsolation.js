@@ -13,7 +13,7 @@ export const SWARM_WORKTREES_DIR = '.worktrees';
 export const LINKED_DIRS = Object.freeze(['node_modules', path.join('frontend', 'node_modules')]);
 export const LINKED_FILES = Object.freeze([path.join('backend', '.env')]);
 
-const toPosix = (p) => String(p || '').split(path.sep).join('/');
+const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 const LINKED_FILES_POSIX = new Set(LINKED_FILES.map(toPosix));
 const LINKED_DIRS_POSIX = LINKED_DIRS.map(toPosix);
 
