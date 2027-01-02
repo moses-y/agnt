@@ -110,7 +110,7 @@ async function defaultDeps() {
   ]);
   return {
     executeWithTools: (opts) => LlmExecutionService.executeWithTools(opts),
-    getAvailableToolSchemas: (opts) => requirePort('orchestrator.tools').getAvailableToolSchemas(opts),
+    getAvailableToolSchemas: ({ userId = null, ...rest } = {}) => requirePort('orchestrator.tools').getAvailableToolSchemas({ userId, ...rest }),
     resolveChain: (args) => modelRouter.resolveChain(args),
     resolvePeerModel,
     validateExplicitModelPin,

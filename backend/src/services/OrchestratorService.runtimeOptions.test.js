@@ -31,7 +31,7 @@ const before = (needle, chars = 300) => SEGMENT.slice(Math.max(0, at(needle) - c
 describe('resolution', () => {
   it('resolves runtime once, from the request body, before anything is streamed', () => {
     expect(SEGMENT.match(/resolveRuntimeOptions\(/g) || []).toHaveLength(1);
-    expect(at('runtime = resolveRuntimeOptions(requestBody?.runtime)')).toBeLessThan(at('transport.start();'));
+    expect(at('runtime = resolveRuntimeOptions(turn.internalRuntime || requestBody?.runtime)')).toBeLessThan(at('transport.start();'));
   });
 
   it('rejects an invalid runtime with the error status, not a silent default', () => {
@@ -39,7 +39,7 @@ describe('resolution', () => {
   });
 
   it('is scoped to the agent endpoints', () => {
-    expect(SEGMENT).toMatch(/if \(runtime\.explicit && chatType !== 'agent'\) \{\s*return (?:\{ earlyReturn: true, value: )?transport\.reject\(400,/);
+    expect(SEGMENT).toMatch(/if \((?:!turn\.internalRuntime && )?runtime\.explicit && chatType !== 'agent'\) \{\s*return (?:\{ earlyReturn: true, value: )?transport\.reject\(400,/);
   });
 
   it('hands the options to the prompt builder through the context', () => {

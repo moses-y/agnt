@@ -8,12 +8,12 @@ if [ -n "${AGNT_TENANT_SLUG:-}" ] && [ -L /app/data/projects ]; then
     echo 'Refusing a symlink as the hosted workspace' >&2
     exit 1
 fi
-mkdir -p /app/data/projects || exit 1
 
 # Fix ownership of mounted volumes (they may be created as root by Docker)
 # Only fix if running as root (which we do initially)
 if [ "$(id -u)" = "0" ]; then
     echo "Fixing permissions on mounted volumes..."
+    mkdir -p /app/data/projects || exit 1
     
     # Fix /app/data directory (USER_DATA_PATH - database, plugins, and registry)
     if [ -d "/app/data" ]; then
@@ -44,7 +44,7 @@ if [ "$(id -u)" = "0" ]; then
     exec su-exec node "$@"
 else
     # Already running as non-root: ensure expected writable subdirectories exist.
-    if ! mkdir -p /app/data/_logs /app/data/plugins/installed /app/data/plugins/.temp /app/data/Data 2>/dev/null; then
+    if ! mkdir -p /app/data/projects /app/data/_logs /app/data/plugins/installed /app/data/plugins/.temp /app/data/Data 2>/dev/null; then
         echo "ERROR: /app/data is not writable by UID $(id -u). Fix host mount ownership (e.g. chown -R 1000:1000 ./data) or start once with --user 0." >&2
         exit 1
     fi

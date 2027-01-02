@@ -65,15 +65,16 @@
               Archived runs stay searchable in recall and can be restored 1-to-1 anytime.
             </p>
           </div>
-          <label class="archive-select">
+          <div class="archive-select">
             <span class="field-label">Age</span>
-            <select v-model.number="archiveDays" :disabled="archiving || restoring || loading" @change="loadStorage">
-              <option :value="30">30 days</option>
-              <option :value="60">60 days</option>
-              <option :value="90">90 days</option>
-              <option :value="180">180 days</option>
-            </select>
-          </label>
+            <CustomSelect
+              :model-value="archiveDays"
+              :options="archiveDayOptions"
+              :disabled="archiving || restoring || loading"
+              class="archive-days-select"
+              @update:model-value="onArchiveDaysChange"
+            />
+          </div>
         </div>
         <div class="archive-actions">
           <span class="archive-meta">
@@ -130,7 +131,15 @@
 <script>
 import { ref, onMounted } from 'vue';
 import { API_CONFIG } from '@/tt.config.js';
+import CustomSelect from '@/views/_components/common/CustomSelect.vue';
 import './dataPanel.css';
+
+const ARCHIVE_DAY_OPTIONS = [
+  { value: 30, label: '30 days' },
+  { value: 60, label: '60 days' },
+  { value: 90, label: '90 days' },
+  { value: 180, label: '180 days' },
+];
 
 function authHeaders(extra = {}) {
   const token = localStorage.getItem('token');
@@ -148,6 +157,7 @@ export function formatBytes(bytes) {
 
 export default {
   name: 'StorageUsageSection',
+  components: { CustomSelect },
   setup() {
     const loading = ref(false);
     const loadError = ref('');
@@ -267,6 +277,11 @@ export default {
       }
     };
 
+    const onArchiveDaysChange = (days) => {
+      archiveDays.value = Number(days);
+      loadStorage();
+    };
+
     onMounted(loadStorage);
     return {
       loading,
@@ -275,6 +290,8 @@ export default {
       database,
       traceArchive,
       archiveDays,
+      archiveDayOptions: ARCHIVE_DAY_OPTIONS,
+      onArchiveDaysChange,
       compactAfterArchive,
       cleaning,
       compacting,
@@ -312,7 +329,7 @@ export default {
 .archive-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
 .archive-sub { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); line-height: 1.45; }
 .archive-select { display: flex; align-items: center; gap: 8px; }
-.archive-select select { padding: 4px 8px; border-radius: 6px; color: var(--color-text); border: 1px solid var(--terminal-border-color); font-size: 12px; }
+.archive-days-select { min-width: 108px; }
 .archive-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .archive-meta { font-size: 12px; color: var(--color-text-muted); }
 .archive-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--color-text-muted); cursor: pointer; }

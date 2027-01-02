@@ -98,8 +98,8 @@ describe('health — every attempt is reported', () => {
     const { runOne } = scripted({ 'groq/a': failed('503 overloaded'), 'deepseek/b': ok('bad'), 'openai/c': ok('good') });
     await runWithFallback({ chain, runOne, health, validate: (r) => r.responseMessage.content === 'good' });
     expect(health.recordFailure).toHaveBeenCalledWith('groq', 'overloaded');
-    expect(health.recordSuccess).toHaveBeenCalledWith('deepseek');
-    expect(health.recordSuccess).toHaveBeenCalledWith('openai');
+    expect(health.recordSuccess).toHaveBeenCalledWith('deepseek', 'b');
+    expect(health.recordSuccess).toHaveBeenCalledWith('openai', 'c');
     expect(health.recordFailure).toHaveBeenCalledTimes(1);
   });
 

@@ -150,6 +150,13 @@ function forgeInContainer(payload, secret) {
  * Cleanup never decides the verdict: assertions do. A temp dir it could not
  * remove is reported, not fatal.
  */
+function prepareDataDir() {
+  if (typeof process.getuid === 'function') {
+    docker(['run', '--rm', '--user', '0', '--entrypoint', 'sh', '-v', `${dataDir}:/smoke-data`, image, '-c',
+      'chown 1000:1000 /smoke-data']);
+  }
+}
+
 function removeDataDir() {
   const owner = typeof process.getuid === 'function' ? `${process.getuid()}:${process.getgid()}` : null;
   if (owner) {
@@ -197,6 +204,7 @@ try {
 
   section('a correctly configured container starts and serves /api/health');
   {
+    prepareDataDir();
     const r = docker([
       'run', '-d', '--name', NAME,
       '-p', `127.0.0.1:${PORT}:3333`,

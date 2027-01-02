@@ -374,8 +374,10 @@ describe('GET /wrapped/:year', () => {
   });
 
   // Its first ask fills a year of empty rollup days, so it gets room under a loaded run.
+  // Query OTHER (active only in June of YEAR, never on Dec 31/Jan 1) so the dashboard streak
+  // across all history stays zero on every calendar date including Jan 1-2.
   it('a year with no activity answers with zeros, not an error', { timeout: 30000 }, async () => {
-    const { status, body } = await get(`/wrapped/${YEAR - 5}`);
+    const { status, body } = await get(`/wrapped/${YEAR - 5}`, OTHER);
     expect(status).toBe(200);
     expect(body.totals.calls).toBe(0);
     expect(body.ledger).toEqual({ from: null });

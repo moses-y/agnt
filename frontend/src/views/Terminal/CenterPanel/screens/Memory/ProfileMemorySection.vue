@@ -22,20 +22,18 @@
 
     <form v-if="showAddForm" class="profile-form" @submit.prevent="submitNew">
       <div class="profile-form-row">
-        <select v-model="draft.kind" class="profile-input profile-select" aria-label="Entry kind">
-          <option value="rule">Standing Rule</option>
-          <option value="fact">Basic Fact</option>
-        </select>
-        <select v-model="draft.category" class="profile-input profile-select" aria-label="Category">
-          <option value="rule">Rule</option>
-          <option value="identity">Identity</option>
-          <option value="account">Account</option>
-          <option value="person">Person</option>
-          <option value="device">Device</option>
-          <option value="workspace">Workspace</option>
-          <option value="preference">Preference</option>
-          <option value="general">General</option>
-        </select>
+        <CustomSelect
+          v-model="draft.kind"
+          :options="KIND_OPTIONS"
+          class="profile-select"
+          aria-label="Entry kind"
+        />
+        <CustomSelect
+          v-model="draft.category"
+          :options="CATEGORY_OPTIONS"
+          class="profile-select"
+          aria-label="Category"
+        />
         <input
           v-model="draft.slotKey"
           type="text"
@@ -79,20 +77,18 @@
             <template v-if="editingId === item.id">
               <div class="profile-edit-wrap">
                 <div class="profile-form-row">
-                  <select v-model="editForm.kind" class="profile-input profile-select">
-                    <option value="rule">Standing Rule</option>
-                    <option value="fact">Basic Fact</option>
-                  </select>
-                  <select v-model="editForm.category" class="profile-input profile-select">
-                    <option value="rule">Rule</option>
-                    <option value="identity">Identity</option>
-                    <option value="account">Account</option>
-                    <option value="person">Person</option>
-                    <option value="device">Device</option>
-                    <option value="workspace">Workspace</option>
-                    <option value="preference">Preference</option>
-                    <option value="general">General</option>
-                  </select>
+                  <CustomSelect
+                    v-model="editForm.kind"
+                    :options="KIND_OPTIONS"
+                    class="profile-select"
+                    aria-label="Entry kind"
+                  />
+                  <CustomSelect
+                    v-model="editForm.category"
+                    :options="CATEGORY_OPTIONS"
+                    class="profile-select"
+                    aria-label="Category"
+                  />
                   <input
                     v-model="editForm.slotKey"
                     type="text"
@@ -131,7 +127,8 @@
                 <button
                   type="button"
                   class="profile-icon-btn"
-                  title="Edit entry"
+                  aria-label="Edit entry"
+                  v-tooltip="'Edit entry'"
                   @click="startEdit(item)"
                 >
                   <i class="fas fa-pen"></i>
@@ -139,7 +136,8 @@
                 <button
                   type="button"
                   class="profile-icon-btn danger"
-                  title="Delete entry"
+                  aria-label="Delete entry"
+                  v-tooltip="'Delete entry'"
                   @click="removeItem(item.id)"
                 >
                   <i class="fas fa-trash"></i>
@@ -156,6 +154,23 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue';
 import { useStore } from 'vuex';
+import CustomSelect from '@/views/_components/common/CustomSelect.vue';
+
+const KIND_OPTIONS = [
+  { value: 'rule', label: 'Standing Rule' },
+  { value: 'fact', label: 'Basic Fact' },
+];
+
+const CATEGORY_OPTIONS = [
+  { value: 'rule', label: 'Rule' },
+  { value: 'identity', label: 'Identity' },
+  { value: 'account', label: 'Account' },
+  { value: 'person', label: 'Person' },
+  { value: 'device', label: 'Device' },
+  { value: 'workspace', label: 'Workspace' },
+  { value: 'preference', label: 'Preference' },
+  { value: 'general', label: 'General' },
+];
 
 const store = useStore();
 const showAddForm = ref(false);

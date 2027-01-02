@@ -371,6 +371,7 @@ export const chatLegacyMutations = {
         aiByConv: {},
         routingModeByConv: {},
         goalCreateMode: false,
+        dualMode: false,
       });
     },
 

@@ -1,7 +1,7 @@
 /**
  * Deterministic diff and dataset conservation checks for isolated worker branches.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../../security/toolProcess.js';
 
 const HEADER_OR_CONSTANT_RE =
   /['"`](?:User-Agent|Accept-Language|Cookie|Set-Cookie|Authorization)['"`]|\bDEFAULT_HEADERS\b/i;

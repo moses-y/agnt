@@ -51,6 +51,7 @@ describe('GET /api/system/storage', () => {
       volume: { totalBytes: 40e9, freeBytes: 20e9, availableBytes: 20e9, usedBytes: 20e9, usedPct: 50, warningLevel: 'ok' },
       lastMaintenance: { status: 'complete', finishedAt: '2026-10-28T12:00:00.000Z' },
       compaction: { running: false, last: null },
+      traceArchive: null,
     });
     expect(stats).toHaveBeenCalledWith({ fake: 'db' });
   });
